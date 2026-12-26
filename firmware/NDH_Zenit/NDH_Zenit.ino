@@ -1,10 +1,10 @@
 /*
-  NDH_Zenit - firmware v1 (0.2.0) pro Seeed XIAO nRF54L15 Sense
+  NDH_Zenit - firmware v1 (0.3.0) pro Seeed XIAO nRF54L15 Sense
   Jadro: "nRF54L15 Boards" (lolren/nrf54-arduino-core), deska "XIAO nRF54L15 / Sense"
 
   Co dela:
     - cte IMU (LSM6DS3TR-C) na 416 Hz a drzi kruhovy buffer (640 vzorku = 1,54 s)
-    - pozna cvaknuti (kap. 6.2 specifikace): ras + zvuk + klid pred + nula gyra + odstup
+    - pozna cvaknuti (kap. 6.2 specifikace): ras + zvuk + nula gyra + odstup (klid pred razem jen na vyzadani, q1)
     - po detekci dozaznamena 0,25 s, ulozi okno 520 vzorku do jednoho z 6 mist v RAM
       (416 pred t=0 vcetne vzorku t=0 na indexu 415, plus 104 po) a posle ho
       pres Bluetooth (vlastni GATT sluzba) a pres USB serial (radky F:<base64>)
@@ -16,13 +16,13 @@
   Firmware nic nehodnoti (zadne skore, zadne rady). Posila surova data a metadata.
   Protokol: docs/PROTOCOL.md, kodovani ramcu v protocol.h.
 
-  Stav: napsano; preklad a overeni viz docs/FIRMWARE.md. Verze 0.2.0 (prejmenovani na NDH Zenit,
-  POWER_OFF, uptime ve STATUS) je zatim jen prelozena a zkousena na pocitaci, na desce neoverena.
+  Stav: napsano; preklad a overeni viz docs/FIRMWARE.md. Verze 0.3.0 (rychle taseni: bez podminky
+  klidu, prah zvuku 120, odstup 300 ms) je zatim jen prelozena a zkousena na pocitaci, na desce neoverena.
 
   Textove prikazy v Serial Monitoru (115200, Enter na konci), vse je nepovinne:
     ?      napoveda        s   vypis stavu            d   stavovy radek kazdou sekundu
     n      zahozene razy   z   vynulovat gyro         k   kalibrace osy hlavne
-    t2.5   prah razu v g   m100  prah zvuku           o1000  odstup mezi vystrely v ms
+    t2.5   prah razu v g   m120  prah zvuku           o300   odstup mezi vystrely v ms
     q0/q1  podminka klidu pred razem vyp/zap          l0/l1  zivy prenos vyp/zap
     r12    znovu poslat vystrel c. 12                 x   vychozi prahy (osa hlavne zustane)
     v      vypnout desku (System OFF), probudit tlacitkem USER
@@ -82,9 +82,9 @@ struct TxChan {
 // Nastaveni a konstanty
 // ====================================================================================
 #define FW_MAJOR 0
-#define FW_MINOR 2
+#define FW_MINOR 3
 #define FW_PATCH 0
-#define FW_STRING "0.2.0"
+#define FW_STRING "0.3.0"
 
 static const int PRE_N   = 416;       // 1 s pred cvaknutim (416 Hz), vcetne vzorku t=0
 static const int POST_N  = 104;       // 0,25 s po
@@ -100,11 +100,18 @@ static const float    JERK_MIN = 0.05f, JERK_MAX = 16.0f;
 static const uint16_t GAP_MIN = 300, GAP_MAX = 2000;
 static const int32_t  STILL_LIMIT_LSB = 1140;    // cca 20 dps: prumer souctu |gyro - nula| pres 3 osy
 
-// vychozi (a ulozitelne do Preferences) hodnoty
-static float    jerkG  = 2.0f;
-static uint16_t micMin = 100;
-static uint16_t gapMs  = 1000;
-static bool     stillOn = true;
+// vychozi (a ulozitelne do Preferences) hodnoty; stejne jako profil 'normal' v appce.
+// Klid pred razem je vypnuty: rychly vystrel z taseni (0,5-0,7 s) zadny klid nema, manipulaci filtruje appka.
+static const float    JERK_DEF  = 2.0f;
+static const uint16_t MIC_DEF   = 120;     // cvaknuti na desce 137+, taseni nejvys 96
+static const uint16_t GAP_DEF   = 300;     // kratky, aby uchopeni neschovalo vystrel hned po nem
+static const bool     STILL_DEF = false;
+// zvysit, kdyz se maji ulozena nastaveni detekce znovu prevest na vychozi
+static const uint8_t  SETTINGS_REV = 2;
+static float    jerkG  = JERK_DEF;
+static uint16_t micMin = MIC_DEF;
+static uint16_t gapMs  = GAP_DEF;
+static bool     stillOn = STILL_DEF;
 
 static float barrel[3] = {1, 0, 0};   // osa hlavne v souradnicich desky
 static bool  barrelOk = false;
@@ -462,6 +469,7 @@ static void saveSettings() {
   prefs.putUShort("mic", micMin);
   prefs.putUShort("gap", gapMs);
   prefs.putUChar("still", stillOn ? 1 : 0);
+  prefs.putUChar("rev", SETTINGS_REV);
   prefsDirty = false;
 }
 
@@ -475,14 +483,16 @@ static void loadSettings() {
     if (!(n > 0.9f && n < 1.1f)) barrelOk = false;    // nesmysl nebo NaN
   }
   if (barrelOk) memcpy(barrel, b, sizeof(barrel));
-  const float j = prefs.getFloat("jerk", 2.0f);
+  // prahy ulozene starsim firmwarem se zahodi (zapsaly by zpet klid pred razem a odstup 1 s)
+  if (prefs.getUChar("rev", 1) < SETTINGS_REV) { markPrefsDirty(); return; }
+  const float j = prefs.getFloat("jerk", JERK_DEF);
   if (j >= JERK_MIN && j <= JERK_MAX) jerkG = j;
-  micMin = prefs.getUShort("mic", 100);
-  uint16_t g = prefs.getUShort("gap", 1000);
+  micMin = prefs.getUShort("mic", MIC_DEF);
+  uint16_t g = prefs.getUShort("gap", GAP_DEF);
   if (g < GAP_MIN) g = GAP_MIN;
   if (g > GAP_MAX) g = GAP_MAX;
   gapMs = g;
-  stillOn = prefs.getUChar("still", 1) != 0;
+  stillOn = prefs.getUChar("still", STILL_DEF ? 1 : 0) != 0;
 }
 
 // --- kalibrace osy hlavne (neblokujici: vzorky se sbiraji z bezneho toku) ---
@@ -1063,8 +1073,8 @@ static void printStatusText() {
 
 static void printHelp() {
   logLine("NDH_Zenit " FW_STRING ". Prikazy: ? s d n z k t<g> m<n> o<ms> q0/1 l0/1 r<id> x v");
-  logLine("  z=nulovat gyro  k=osa hlavne (hlaven k zemi)  t2.5=prah razu v g  m100=prah zvuku");
-  logLine("  o1000=odstup ms  q=podminka klidu  l=zivy prenos  r12=znovu poslat vystrel 12");
+  logLine("  z=nulovat gyro  k=osa hlavne (hlaven k zemi)  t2.5=prah razu v g  m120=prah zvuku");
+  logLine("  o300=odstup ms  q=podminka klidu  l=zivy prenos  r12=znovu poslat vystrel 12");
   logLine("  d=stavovy radek  n=poznamky o zahozenych razech  s=stav  x=vychozi prahy");
   logLine("  v=VYPNOUT desku (System OFF); probudi ji jen kratky stisk tlacitka USER");
 }
@@ -1080,7 +1090,7 @@ static void handleText(char* s) {
     case 'z': c.code = NDH_CMD_ZERO; break;
     case 'k': c.code = NDH_CMD_BARREL; break;
     case 'x':
-      jerkG = 2.0f; micMin = 100; gapMs = 1000; stillOn = true; markPrefsDirty();
+      jerkG = JERK_DEF; micMin = MIC_DEF; gapMs = GAP_DEF; stillOn = STILL_DEF; markPrefsDirty();
       wantStatusAll();
       logLine("Prahy vraceny na vychozi (osa hlavne zustala).");
       return;

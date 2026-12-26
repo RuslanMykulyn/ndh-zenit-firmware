@@ -1,8 +1,12 @@
-# Firmware NDH Zenit v1 (0.2.0)
+# Firmware NDH Zenit v1 (0.3.0)
+
+[English version](FIRMWARE.en.md)
 
 Firmware pro **Seeed XIAO nRF54L15 Sense** (Arduino, jádro `lolren/nrf54-arduino-core`). Měří pohyb, pozná cvaknutí a posílá **surová data okna a metadata** přes Bluetooth a USB podle `docs/PROTOCOL.md`. Nic nehodnotí (žádné skóre, žádné rady); veškerá analýza je v appce.
 
 **Přejmenování:** produkt se dřív jmenoval NDH DryFire, teď je NDH Zenit. Složka i skeč se jmenují `NDH_Zenit`, Bluetooth jméno je `NDH-Zenit`. Magic `'D'`,`'F'` v protokolu, makra `NDH_*` a UUID zůstávají. Klíč v paměti desky (`Preferences`, jmenný prostor `dryfire`) se **záměrně nepřejmenoval**, aby nastavení a osa hlavně z dřívějších verzí zůstaly platné. Odkazy na `DryFireIDE.ino` jsou na původní prototyp v `reference/`, ten se nemění.
+
+**Novinky ve verzi 0.3.0 (přeložené a zkoušené v simulaci, na desce neběžely):** detekce pro rychlé tasení. Podmínka klidu před rázem je ve výchozím stavu vypnutá (tasení s výstřelem trvá 0,5–0,7 s), práh zvuku je 120 (dřív 100) a odstup mezi výstřely 300 ms (dřív 1 s). Manipulaci se zbraní filtruje appka. Prahy uložené firmwarem 0.2.0 a starším se při prvním startu jednou vrátí na nové výchozí; osa hlavně zůstane.
 
 **Novinky ve verzi 0.2.0 (všechno jen napsané, přeložené a zkoušené v simulaci na počítači; na hardwaru nic z toho neběželo):** příkaz 0x0A POWER_OFF (System OFF, probuzení tlačítkem USER, kap. 15), pole `uptime_ms` ve STATUS (kap. 16), přejmenování.
 
@@ -26,7 +30,7 @@ Rozlišuji tři věci. **Na hardwaru jsem nic nezkoušel a neumím to.** Všechn
 | Co | Napsáno | Přeloženo | Ověřeno na hardwaru |
 |---|---|---|---|
 | IMU 416 Hz, čtení, mikrofon, nula gyra, ukládání osy hlavně (`putBytes`) | ano (převzato z `DryFireIDE.ino`) | ano | **ano, ale jen ve starém skeči `DryFireIDE.ino`**; nový skeč na desce neběžel |
-| Detekce (ráz, zvuk, klid před, odstup), okno 520 vzorků, držení 6 výstřelů v RAM | ano | ano | ne |
+| Detekce (ráz, zvuk, odstup, volitelně klid před), okno 520 vzorků, držení 6 výstřelů v RAM | ano | ano | ne |
 | Neblokující odesílání po kusech (USB a BLE) | ano | ano | ne |
 | USB rámce `F:` a příkazy `C:` | ano | ano | ne |
 | Bluetooth: vlastní GATT služba (Control/Data/Info), reklama, MTU | ano | ano | **ne** |
@@ -34,7 +38,7 @@ Rozlišuji tři věci. **Na hardwaru jsem nic nezkoušel a neumím to.** Všechn
 | Baterie (ADC) | ano | ano | ne, **odhad** |
 | LED (active-low) | ano | ano | ne |
 | Kódování rámců, CRC, base64 (`protocol.h`) | ano | ano (g++ na Macu) | – (testy na počítači: 183 kontrol, vše v pořadí) |
-| Logika skeče (simulace na počítači) | ano | ano (g++ na Macu) | – (122 kontrol, vše v pořadí; simulace není hardware) |
+| Logika skeče (simulace na počítači) | ano | ano (g++ na Macu) | – (123 kontrol, vše v pořadí; simulace není hardware) |
 | **0.2.0:** příkaz 0x0A POWER_OFF, System OFF, probuzení tlačítkem USER (kap. 15) | ano | ano | **ne** (v simulaci jen logika: magic, odložení, uložení nastavení; skutečný System OFF a probuzení neběžely) |
 | **0.2.0:** odpojení BLE klienta a zastavení reklamy před vypnutím | ano | ano | **ne** |
 | **0.2.0:** proud desky v System OFF | – | – | **neměřeno** (kap. 15) |
@@ -51,7 +55,8 @@ Rozlišuji tři věci. **Na hardwaru jsem nic nezkoušel a neumím to.** Všechn
   NRF54_CORE=~/Library/Arduino15/packages/nrf54l15clean/hardware/nrf54l15clean/1.0.24 \
     firmware/tools/build_check_novpr.sh firmware/NDH_Zenit/NDH_Zenit.ino
   ```
-- **Co to NENÍ:** nespustil jsem Arduino IDE. Vkládání prototypů funkcí se zde emuluje skriptem (`reference/tools/build_check.sh`), skutečné IDE to dělá přes ctags. Struktury jsou na začátku souboru, takže by to mělo být stejné, ale **první „Verify“ v IDE je poslední kontrola**. Původní `reference/tools/build_check.sh` je napevno nastavený na „VPR Enabled“ a NDH_Zenit se tam záměrně nepřeloží (`#error` s návodem), proto je tu obal `build_check_novpr.sh` (upravená kopie, `reference/` se nemění).
+- **Verze 0.3.0** se přeložila i přes `arduino-cli` 1.6.0 z Arduino IDE (`nrf54l15clean:nrf54l15clean:xiao_nrf54l15:clean_vpr=off`): 220 968 B programu, 110 164 B RAM.
+- **Co to NENÍ:** nespustil jsem okno Arduino IDE. Vkládání prototypů funkcí se zde emuluje skriptem (`reference/tools/build_check.sh`), skutečné IDE to dělá přes ctags. Struktury jsou na začátku souboru, takže by to mělo být stejné, ale **první „Verify“ v IDE je poslední kontrola**. Původní `reference/tools/build_check.sh` je napevno nastavený na „VPR Enabled“ a NDH_Zenit se tam záměrně nepřeloží (`#error` s návodem), proto je tu obal `build_check_novpr.sh` (upravená kopie, `reference/` se nemění).
 
 Testy na počítači:
 
@@ -109,7 +114,7 @@ Pokud už jste nahrával(a) `DryFireIDE.ino`, jádro máte. Jinak:
 2. Po startu (nebo po stisku reset na desce) má být:
 
    ```
-   NDH_Zenit 0.2.0 (proto 1). Napis ? pro napovedu.
+   NDH_Zenit 0.3.0 (proto 1). Napis ? pro napovedu.
    BLE: reklama zapnuta (NDH-Zenit)
    Osa hlavne neni zkalibrovana: hlaven k zemi a posli k
    Nech desku 2 s v klidu...
@@ -146,7 +151,7 @@ Pokud už jste nahrával(a) `DryFireIDE.ino`, jádro máte. Jinak:
 
 1. Na telefonu nainstalujte **nRF Connect** (Nordic, zdarma) a spusťte skenování. Deska se reklamuje jako **`NDH-Zenit`** (firmware 0.1.x: `NDH-DryFire`) s UUID služby `d5b00001-dce6-481c-8339-f16796477682`.
 2. Připojte se. Měla by být vidět služba se třemi charakteristikami (…0002 Control, …0003 Data, …0004 Info).
-3. Přečtěte **Info** (…0004): text `fw=0.2.0;proto=1;rate=416;mtu=…`.
+3. Přečtěte **Info** (…0004): text `fw=0.3.0;proto=1;rate=416;mtu=…`.
 4. Zapněte **notifikace** na Data (…0003, ikona se třemi šipkami). Hned přijde jeden rámec **STATUS** (35 B, začíná bajtem `10`; firmware 0.1.x posílal 31 B).
 5. Do **Control** (…0002) zapište hex `07` (poslat stav): přijde STATUS. Hex `08` + `0100` (id 1, little-endian) znovu pošle výstřel č. 1.
 6. Cvakněte: přijde SHOT_HEADER (58 B, začíná `01` a `44 46`=„DF“), pak 26 kusů (po 244 B, začínají `02`) a SHOT_END (6 B, začíná `03`).
@@ -165,15 +170,15 @@ Nepovinné; appka je nepotřebuje. Příkazy se píší do jednoho řádku a pot
 | `z` | vynutit nové nulování gyra | 0x01 |
 | `k` | kalibrace osy hlavně (hlaveň k zemi) | 0x02 |
 | `t2.5` | práh rázu v g (0,05–16) | 0x03 |
-| `m100` | práh zvuku | 0x04 |
-| `o1000` | odstup mezi výstřely v ms (300–2000) | 0x05 |
+| `m120` | práh zvuku | 0x04 |
+| `o300` | odstup mezi výstřely v ms (300–2000) | 0x05 |
 | `l1` / `l0` | živý přenos zap/vyp | 0x06 |
 | `r12` | znovu poslat výstřel č. 12 | 0x08 |
 | `q0` / `q1` | podmínka klidu před rázem vyp/zap | 0x09 |
 | `x` | vrátit prahy na výchozí (osa hlavně zůstane) | – |
 | `v` | **vypnout desku** (System OFF), probudit jen tlačítkem USER; neověřeno na hardwaru | 0x0A (s magic `0xA5`) |
 
-Výchozí prahy: ráz **2,0 g**, zvuk **100**, odstup **1,0 s**, klid před rázem **zapnutý** (průměr součtu |gyro − nula| přes 3 osy v okně 200–500 ms před rázem < 20 °/s). Změny se ukládají do paměti desky 2 s po poslední změně. Příkaz `v` (vypnout) je nový ve 0.2.0; písmeno `x` zůstalo u výchozích prahů, protože tak fungovalo už ve 0.1.0. Staré příkazy `g` a `p` z `DryFireIDE.ino` (graf, výpis posledního výstřelu) tu nejsou; analýza a ASCII terč z `DryFireIDE.ino` nejsou součástí firmwaru (firmware nic nehodnotí).
+Výchozí prahy (od 0.3.0, shodné s profilem „normal“ v appce): ráz **2,0 g**, zvuk **120**, odstup **300 ms**, klid před rázem **vypnutý** (po zapnutí `q1`: průměr součtu |gyro − nula| přes 3 osy v okně 200–500 ms před rázem < 20 °/s). Změny se ukládají do paměti desky 2 s po poslední změně. Příkaz `v` (vypnout) je nový ve 0.2.0; písmeno `x` zůstalo u výchozích prahů, protože tak fungovalo už ve 0.1.0. Staré příkazy `g` a `p` z `DryFireIDE.ino` (graf, výpis posledního výstřelu) tu nejsou; analýza a ASCII terč z `DryFireIDE.ino` nejsou součástí firmwaru (firmware nic nehodnotí).
 
 Přes USB jde totéž **binárně**: řádek `C:<base64 příkazu>` (např. `C:BQPoAw==` = odstup 1000 ms), tak to bude dělat appka přes Web Serial.
 
@@ -185,7 +190,7 @@ Pro fázi 2 (spec 11.2). Pošlete: výpis Serial Monitoru (se zapnutým `d`), v�
 |---|---|---|
 | 10 cvaknutí na zbrani, mezi nimi klidné míření | zachyceno 10 / 10, žádné navíc | kolik řádků `Vystrel #`, kolik poznámek `zahozen` a proč |
 | manipulace (závěr, položení, ťuknutí) | 0 falešných výstřelů | hodnoty `raz`, `mikrofon` u falešných |
-| rychlé cvakání za sebou (`o300`, pak `o1000`) | druhý výstřel po ≤ 1 s zachycen | odstup, který ještě funguje |
+| rychlé cvakání za sebou (výchozí `o300`) | druhý výstřel po ≤ 1 s zachycen | odstup, který ještě funguje |
 | USB rámce | `decode_usb_log.py` hlásí CRC OK | výpis skriptu |
 | Bluetooth | připojení, Info, STATUS, výstřel složený z rámců | `mtu=`, `limit_ramce=`, doba od cvaknutí k přijetí |
 | odpojení | po odpojení se deska znovu reklamuje a jde se připojit | funguje / nefunguje |
@@ -207,7 +212,7 @@ ramcu: 28, chybnych radku: 0
   SHOT_END     1
 preskocena poradi: 0
 
-VYSTREL #1  proto=1 fw=0.2.0  n=520 t0=415  416.0 Hz  tMs=10699
+VYSTREL #1  proto=1 fw=0.3.0  n=520 t0=415  416.0 Hz  tMs=10699
   peak raz 10.01 g, peak zvuk 250, bias LSB (120.1, -79.8, 40.1), osa hlavne (-1.0, 0.0, 0.0)
   konec: vzorku 520/520, CRC z desky 0x54D8, spocitane 0x54D8  ->  OK
   vzorek t=0 (index 415): gyro (118, -76, 41), akcel (28691, 2, 4101)
@@ -221,7 +226,7 @@ vystrelu: 1, s dobrym CRC: 1
 
 - **Vzorkování:** `loop()` se točí bez čekání, v každém průchodu přečte stav IMU a když je nový vzorek, přečte ho. Vzorky mají časové razítko `micros()`. Pokud smyčku něco zdrží a vzorek vypadne (rozdíl času > 1,5 periody), chybějící vzorky se **dopočítají zopakováním posledního** (do 12), aby osa času zůstala rovnoměrná; při delší pauze se buffer zneplatní a znovu naplní (≈ 1 s). Počet vypadlých vzorků ukazuje stavový řádek (`vypadlo=`).
 - **Kruhový buffer:** 640 vzorků po 16 B (1,54 s).
-- **Detekce (kap. 6.2):** vzorek, u kterého je norma rozdílu zrychlení oproti předchozímu ≥ práh, je kandidát t = 0. Pak se zkontroluje: nula gyra platná, buffer naplněný (≥ 416 vzorků), odstup od t = 0 minulého výstřelu ≥ nastavený, klid před (jde vypnout). Pak se zachytí dalších 104 vzorků (0,25 s). Teprve potom se rozhodne podle zvuku: špička mikrofonu od 50 ms před rázem do konce záznamu ≥ práh, jinak se ráz zahodí jako ťuknutí (**odstup se v takovém případě nespotřebuje**).
+- **Detekce (kap. 6.2):** vzorek, u kterého je norma rozdílu zrychlení oproti předchozímu ≥ práh, je kandidát t = 0. Pak se zkontroluje: nula gyra platná, buffer naplněný (≥ 416 vzorků), odstup od t = 0 minulého výstřelu ≥ nastavený, klid před (jen když je zapnutý příkazem `q1`). Pak se zachytí dalších 104 vzorků (0,25 s). Teprve potom se rozhodne podle zvuku: špička mikrofonu od 50 ms před rázem do konce záznamu ≥ práh, jinak se ráz zahodí jako ťuknutí (**odstup se v takovém případě nespotřebuje**).
 - **Okno výstřelu:** 520 vzorků = 416 před t = 0 včetně vzorku t = 0 na indexu 415 + 104 po. Hlavička nese skutečnou frekvenci z časových razítek, nulu gyra a osu hlavně platné v okamžiku výstřelu.
 - **Místa pro výstřely:** 6 (nejstarší se přepisuje). Id výstřelu je počítadlo od 1 po každém zapnutí.
 - **Odesílání:** každý kanál (BLE, USB) má vlastní frontu, vlastní pořadí rámců a skládá rámce **po jednom** podle volného místa (BLE: `notify()` vrací `false` = zkusit příště; USB: jen tolik bajtů, kolik hlásí `availableForWrite()`). Textové výpisy se na USB posílají jen mezi řádky `F:`, takže je nerozbijí; když není místo, zahodí se.
@@ -247,7 +252,7 @@ Všechno níže je odhad nebo neověřeno. Nic z toho nepovažujte za fakt, doku
 - Prahy kalibrace osy hlavně (rozkmit osy ≤ 0,30 g, velikost vektoru 0,85–1,15 g, 1 s měření) jsou **[ODHAD]** a mohou být příliš přísné nebo volné.
 - t = 0 je **první vzorek nad prahem rázu**, ne vrchol rázu; vrchol může přijít o 1–2 vzorky později. Špičkový ráz v hlavičce je maximum od t = 0 do konce okna.
 - Zvuk se vyhodnocuje až 0,25 s po rázu: ťuknutí, po kterém do 0,25 s následuje skutečné cvaknutí, to druhé nezachytí.
-- Detekce používá **stejné prahy a pravidla jako ověřený `DryFireIDE.ino`**, ale spec kap. 2 varuje, že mohou odmítat skutečná cvaknutí (silný zvuk při slabém rázu, silný ráz, který se nepromítl). Proto jsou poznámky o zahozených rázech a příkaz `q0`.
+- Výchozí prahy 0.3.0 vycházejí z nahraných ran (cvaknutí na desce 137+ na mikrofonu, tasení nejvýš 96) z jedné zbraně a desky; na jiné zbrani se mohou lišit. Bez podmínky klidu deska zachytí i víc manipulace, kterou má zahodit appka. Proč se ráz nepočítá, ukážou poznámky o zahozených rázech (`n`).
 - Baterie: dělič, SAADC i přepočet procent jsou **[ODHAD]**; bez baterie (jen USB) může hodnota být libovolná nebo 255. Předpokládám, že pod 2,5 V baterie není připojená.
 - Chyba IMU za běhu (sběrnice nereaguje > 100 pokusů v řadě) a znovunavázání jsou napsané, ale nezkoušené; ERROR 1 se při chybě opakuje.
 
@@ -269,7 +274,7 @@ Všechno níže je odhad nebo neověřeno. Nic z toho nepovažujte za fakt, doku
 
 **Formální odchylky od bajtového formátu: žádné.** Pole, offsety, typy, délky, CRC i UUID odpovídají a jsou pokryté testem na počítači. Kde protokol nechává volnost nebo je nejednoznačný, je tohle rozhodnutí firmwaru:
 
-1. **Info** má tvar `fw=0.2.0;proto=1;rate=416;mtu=N`, kde `N` je **aktuálně sjednané ATT MTU** (na začátku 23, pak se aktualizuje), ne pevných 247.
+1. **Info** má tvar `fw=0.3.0;proto=1;rate=416;mtu=N`, kde `N` je **aktuálně sjednané ATT MTU** (na začátku 23, pak se aktualizuje), ne pevných 247.
 2. **Vzorkování v hlavičce** (`rate10`) je změřená hodnota (např. 4160, 4155), ne konstanta.
 3. **LIVE** (0x20): protokol říká „4 vzorky na paket, zobrazení 50 Hz“. Vyložil jsem to jako **průměr po 8 vzorcích (416/8 = 52 Hz), 4 takové vzorky v paketu, tedy ≈ 13 paketů za sekundu**. Pokud appka čeká něco jiného, řekněte.
 4. **STATUS se posílá i bez dotazu**: hned po zapnutí notifikací na Data (BLE), po startu na USB, po každé změně nastavení příkazem, po dokončení nulování a kalibrace. Appka s tím musí počítat (rámec je stejný jako odpověď na 0x07).

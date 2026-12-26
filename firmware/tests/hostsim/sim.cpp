@@ -157,7 +157,13 @@ int main(int argc, char** argv) {
   g_mic.amp = micAmp;
   g_bleConnected = false;
 
+  // stare ulozene nastaveni z 0.2.0 (bez "rev") se nesmi prevzit
+  { const uint16_t m = 100, g = 1000; const uint8_t st = 1;
+    g_prefs["mic"].assign((const uint8_t*)&m, (const uint8_t*)&m + 2);
+    g_prefs["gap"].assign((const uint8_t*)&g, (const uint8_t*)&g + 2);
+    g_prefs["still"].assign(&st, &st + 1); }
   setup();
+  CHECK(jerkG == 2.0f && micMin == 120 && gapMs == 300 && !stillOn, "vychozi prahy 0.3.0, stare ulozene zahozeny");
   CHECK(imuOk, "IMU po startu");
   CHECK(bleOk, "BLE po startu");
 
@@ -212,7 +218,7 @@ int main(int argc, char** argv) {
     CHECK(s.seqOk, "USB: poradi ramcu navazuje");
     CHECK(s.n == 520 && s.t0 == 415, "n=%u t0=%u", s.n, s.t0);
     CHECK(s.rate10 >= 4150 && s.rate10 <= 4170, "rate10=%u", s.rate10);
-    CHECK(s.fw[0] == 0 && s.fw[1] == 2 && s.fw[2] == 0, "verze FW v hlavicce (0.2.0)");
+    CHECK(s.fw[0] == 0 && s.fw[1] == 3 && s.fw[2] == 0, "verze FW v hlavicce (0.3.0)");
     CHECK(fabs((double)s.tMs - t1 * 1000.0) < 20.0, "tMs v SHOT_HEADER (%u) = millis() v okamziku cvaknuti (%.0f)", s.tMs, t1 * 1000.0);
     CHECK(fabsf(s.bias[0] - 120.0f) < 3, "bias v hlavicce %.1f", s.bias[0]);
     CHECK(fabsf(s.axis[0] + 1.0f) < 0.01f, "osa hlavne v hlavicce");
@@ -275,6 +281,8 @@ int main(int argc, char** argv) {
     CHECK(u.ok && u.data == s.data, "BLE a USB poslaly stejna data"); }
 
   // ---- 5) odstup mezi vystrely: 0,5 s po minulem se zahodi, 1,2 s projde ----
+  { std::vector<uint8_t> c = {NDH_CMD_GAP, 0, 0}; ndh_put_u16(&c[1], 1000); usbCmd(c); }
+  runUntil(g_now_us / 1e6 + 2.0);
   clearOut();
   { const double t = g_now_us / 1e6 + 1.0;
     clickAt(t, 7.0, 250);
@@ -313,7 +321,9 @@ int main(int argc, char** argv) {
     clickAt(t2 + 0.1, 1.2, 250);                                  // pod prahem 2 g
     runUntil(t2 + 0.8);
     CHECK(shotCounter == before, "ras pod prahem 2 g se nezapocital");
-    // pohyb 300 ms pred razem
+    // pohyb 300 ms pred razem, podminka klidu zapnuta prikazem 0x09
+    usbCmd({NDH_CMD_STILL, 1}); runUntil(g_now_us / 1e6 + 0.3);
+    CHECK(stillOn, "podminka klidu zapnuta");
     const double t3 = g_now_us / 1e6 + 2.0;
     g_motion.push_back({kAt(t3 - 0.45), kAt(t3 - 0.25)});
     clickAt(t3, 7.0, 250);
@@ -330,7 +340,7 @@ int main(int argc, char** argv) {
     clickAt(t4, 7.0, 250);
     runUntil(t4 + 1.0);
     CHECK(shotCounter == before + 1, "bez podminky klidu se vystrel po pohybu zachyti (%u)", shotCounter);
-    usbCmd({NDH_CMD_STILL, 1}); runUntil(g_now_us / 1e6 + 0.3); g_motion.clear(); }
+    g_motion.clear(); }
 
   // ---- 7) opakovani vystrelu (0x08) pres BLE i USB, neznamy vystrel ----
   clearOut();
@@ -374,7 +384,7 @@ int main(int argc, char** argv) {
     CHECK(gapMs == 300, "odstup se orizne na minimum 300 ms (%u)", gapMs);
     // vratit prahy
     std::vector<uint8_t> d = {NDH_CMD_JERK, 0, 0, 0, 0}; ndh_put_f32(&d[1], 2.0f); bleCmd(d);
-    std::vector<uint8_t> e = {NDH_CMD_MIC, 0, 0}; ndh_put_u16(&e[1], 100); bleCmd(e);
+    std::vector<uint8_t> e = {NDH_CMD_MIC, 0, 0}; ndh_put_u16(&e[1], 120); bleCmd(e);
     std::vector<uint8_t> g = {NDH_CMD_GAP, 0, 0}; ndh_put_u16(&g[1], 1000); bleCmd(g);
     runUntil(g_now_us / 1e6 + 3.0); }
 
@@ -435,14 +445,14 @@ int main(int argc, char** argv) {
   CHECK(Serial.out.find("stav: fw=") != std::string::npos, "textovy prikaz bez konce radku se provedl");
   // radek C: rozdeleny pauzou se nesmi zpracovat po castech
   clearOut();
-  { const std::vector<uint8_t> c = {NDH_CMD_STILL, 0};
+  { usbCmd({NDH_CMD_STILL, 1}); runUntil(g_now_us / 1e6 + 0.3); clearOut();
+    const std::vector<uint8_t> c = {NDH_CMD_STILL, 0};
     char b64[16]; ndh_b64_encode(c.data(), c.size(), b64);
     Serial.feed("C:"); runUntil(g_now_us / 1e6 + 0.2);
     CHECK(stillOn, "polovina radku C: nic neudelala");
     Serial.feed(std::string(b64) + "\n"); runUntil(g_now_us / 1e6 + 0.3);
     CHECK(!stillOn, "radek C: po dokonceni se provedl");
-    usbCmd({NDH_CMD_STILL, 1}); runUntil(g_now_us / 1e6 + 0.3);
-    CHECK(stillOn, "klid zpet zapnut"); }
+  }
 
   // ---- 13) USB bez odberu: odesilani neblokuje vzorkovani ----
   { clearOut();

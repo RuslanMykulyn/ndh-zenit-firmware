@@ -1,5 +1,7 @@
 # Protokol NDH Zenit (verze 1)
 
+[English version](PROTOCOL.en.md)
+
 Závazná definice binárního protokolu mezi firmwarem a appkou. Vychází ze specifikace kap. 7.3; kde spec nechává volnost, je tu rozhodnutí (označeno **Upřesnění**) a je zapsané i v `DECISIONS.md`.
 
 **Stav: návrh, na hardwaru neověřeno.** Appka (kódování/dekódování, CRC, skládání výstřelu) je pokrytá testy. Firmware tento protokol zatím jen implementuje na papíře a musí se vyzkoušet na desce.
@@ -28,7 +30,7 @@ Zařízení se reklamuje jako `NDH-Zenit` (firmware 0.1.x: `NDH-DryFire`) a v re
 | Data | `d5b00003-dce6-481c-8339-f16796477682` | Notify |
 | Info | `d5b00004-dce6-481c-8339-f16796477682` | Read |
 
-**Info** (Upřesnění): UTF-8 text `fw=0.2.0;proto=1;rate=416;mtu=247`.
+**Info** (Upřesnění): UTF-8 text `fw=0.3.0;proto=1;rate=416;mtu=247`.
 
 ## Control (appka → deska)
 
@@ -46,7 +48,7 @@ Zařízení se reklamuje jako `NDH-Zenit` (firmware 0.1.x: `NDH-DryFire`) a v re
 | 0x08 | Znovu poslat výstřel | `u16` id |
 | 0x0A | Vypnout desku (System OFF), **neověřeno na hardwaru** | `u8` magic `0xA5` |
 
-Upřesnění: pokud je ve firmwaru volitelná podmínka klidu před rázem (kap. 6.2 bod 3), vypíná se příkazem 0x09 `u8` 0/1 (**přidáno**, spec ho zatím nemá; riziko „detekce odmítá skutečná cvaknutí“, kap. 2 a 10).
+Upřesnění: pokud je ve firmwaru volitelná podmínka klidu před rázem (kap. 6.2 bod 3), zapíná a vypíná se příkazem 0x09 `u8` 0/1 (od firmwaru 0.3.0 je **ve výchozím stavu vypnutá**; **přidáno**, spec ho zatím nemá; riziko „detekce odmítá skutečná cvaknutí“, kap. 2 a 10).
 
 ### 0x0A POWER_OFF (přidáno ve firmwaru 0.2.0, neověřeno na hardwaru)
 
