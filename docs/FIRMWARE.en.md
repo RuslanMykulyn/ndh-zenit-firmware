@@ -95,29 +95,16 @@ See [INSTALL.md](INSTALL.md) (Arduino IDE, command line, or an AI assistant).
 ## 5. Serial Monitor: what you should see
 
 1. Open the Serial Monitor at **115200 baud**, line ending **Newline** (or "Both NL & CR"; "No line ending" also works).
-2. After power-on or reset (the messages from the firmware are in Czech without diacritics):
+2. After power-on or reset:
 
    ```
-   NDH_Zenit 0.3.0 (proto 1). Napis ? pro napovedu.
-   BLE: reklama zapnuta (NDH-Zenit)
-   Osa hlavne neni zkalibrovana: hlaven k zemi a posli k
-   Nech desku 2 s v klidu...
+   NDH_Zenit 0.3.0 (proto 1). Type ? for help.
+   BLE: advertising (NDH-Zenit)
+   Barrel axis not calibrated: muzzle to the ground and send k
+   Keep the board still for 2 s...
    F:AxAAAAEAAAAAAIA/ ... (a long line of letters and digits)
-   Gyro vynulovano, muzes zacit.
+   Gyro zeroed, you can start.
    ```
-
-   | Message | Meaning |
-   |---|---|
-   | `Napis ? pro napovedu` | type ? for help |
-   | `reklama zapnuta` | advertising started |
-   | `Osa hlavne neni zkalibrovana: hlaven k zemi a posli k` | barrel axis not calibrated: point the muzzle down and send `k` |
-   | `Nech desku 2 s v klidu` | keep the board still for 2 s |
-   | `Gyro vynulovano, muzes zacit` | gyro zeroed, you can start |
-   | `Hlaven ulozena: x y z` | barrel axis saved |
-   | `Kalibrace osy hlavne selhala` | barrel calibration failed |
-   | `CHYBA: IMU nenalezeno` | ERROR: IMU not found |
-   | `Vystrel #1  raz=…  mikrofon=…` | shot 1, shock, microphone |
-   | `(raz 3.10 g zahozen: …)` | a shock was discarded; reason follows |
 
    Long lines starting with `F:` are **protocol frames** (base64). They are meant to be unreadable.
 3. LED (active-low): **on** until the gyro is zeroed and the barrel axis calibrated; **blinking fast** = IMU error; **short blink** after each shot.
@@ -130,9 +117,9 @@ See [INSTALL.md](INSTALL.md) (Arduino IDE, command line, or an AI assistant).
 
 ## 7. Testing clicks and USB frames
 
-1. Send **`d`** (a status line once a second) and pull the trigger. `max_raz` and `max_mikrofon` show how strong the signal was.
-2. About 1 s after a click you should see `Vystrel #1 …` followed by `F:` lines.
-3. Notes on discarded shocks (on by default, toggle with `n`) say **why a shock was not counted**: `bez zvuku` = no sound, `odstup od minuleho` = too soon after the previous shot, `pohyb pred razem` = movement before the shock (only with `q1`), `gyro neni vynulovano` = gyro not zeroed, `buffer se jeste plni` = buffer still filling.
+1. Send **`d`** (a status line once a second) and pull the trigger. `max_shock` and `max_mic` show how strong the signal was.
+2. About 1 s after a click you should see `Shot #1 …` followed by `F:` lines.
+3. Notes on discarded shocks (on by default, toggle with `n`) say **why a shock was not counted**: `no sound`, `too soon after the last one`, `motion before the shock` (only with `q1`), `gyro not zeroed`, `buffer still filling`.
 4. **Decoding without the app:** copy the Serial Monitor output into `log.txt` and run:
 
    ```bash
@@ -181,7 +168,7 @@ The same commands work **in binary** over USB: a line `C:<base64 command>`.
 
 | Test | Success | What to note |
 |---|---|---|
-| 10 clicks on the weapon, calm aiming between them | 10 / 10 detected, none extra | number of `Vystrel #` lines, discard notes and reasons |
+| 10 clicks on the weapon, calm aiming between them | 10 / 10 detected, none extra | number of `Shot #` lines, discard notes and reasons |
 | fast draw and click | shot detected | discard notes |
 | handling (slide, setting down, tapping) | 0 false shots in the app | `raz` and `mikrofon` of false ones |
 | fast clicking | second shot detected within 1 s | |
@@ -216,7 +203,7 @@ vystrelu: 1, s dobrym CRC: 1
 
 ## 12. How the firmware works (for developers)
 
-- **Sampling:** `loop()` runs without waiting and reads each new IMU sample, time-stamped with `micros()`. If something delays the loop and a sample is lost (gap > 1.5 periods), missing samples are **filled by repeating the last one** (up to 12) to keep the time axis even; after a longer pause the buffer is invalidated and refilled (about 1 s). The status line shows the count (`vypadlo=`).
+- **Sampling:** `loop()` runs without waiting and reads each new IMU sample, time-stamped with `micros()`. If something delays the loop and a sample is lost (gap > 1.5 periods), missing samples are **filled by repeating the last one** (up to 12) to keep the time axis even; after a longer pause the buffer is invalidated and refilled (about 1 s). The status line shows the count (`missed=`).
 - **Ring buffer:** 640 samples of 16 B (1.54 s).
 - **Detection:** a sample whose acceleration differs from the previous one by at least the threshold is a candidate t = 0. The firmware checks: gyro zero valid, buffer filled (≥ 416 samples), gap since the previous shot's t = 0, stillness (only if enabled with `q1`). Then it records 104 more samples (0.25 s). Only then it decides by sound: the microphone peak from 50 ms before the shock to the end of the recording must reach the threshold, otherwise the shock is discarded as a tap (**the gap is not consumed** in that case).
 - **Shot window:** 520 samples = 416 up to and including t = 0 (index 415) + 104 after. The header carries the measured sample rate, the gyro zero and the barrel axis valid at the shot.

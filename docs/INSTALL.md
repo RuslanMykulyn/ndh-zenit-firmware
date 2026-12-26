@@ -73,7 +73,7 @@ arduino-cli upload --fqbn nrf54l15clean:nrf54l15clean:xiao_nrf54l15:clean_vpr=of
 Open the serial port at 115200 baud (Arduino IDE: **Tools → Serial Monitor**) and send `s`. The answer contains:
 
 ```
-stav: fw=0.3.0 ...
+status: fw=0.3.0 ...
 ```
 
 The board also advertises over Bluetooth as `NDH-Zenit`. A lit LED is normal until the barrel axis is calibrated (the app guides you through it).

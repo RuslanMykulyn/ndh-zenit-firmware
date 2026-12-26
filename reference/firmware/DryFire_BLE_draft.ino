@@ -2,17 +2,17 @@
   DryFire POC - XIAO nRF54L15 Sense
   Core: "nRF54L15 Boards" (lolren/nrf54-arduino-core), board "XIAO nRF54L15 / Sense"
 
-  Co dela:
-    - cte onboard IMU (LSM6DS3TR-C) na 833 Hz
-    - drzi v pameti posledni vteriny pohybu (kruhovy buffer)
-    - pozna "cvaknuti" (skokova zmena zrychleni), kdyz predtim zbran mirila v klidu
-    - posle 1 s pred a 0,25 s po vyststrelu pres BLE (Nordic UART) do appky
-    - volitelne cte ADXL375 (D4/D5) a posle spickove g
+  What it does:
+    - reads the onboard IMU (LSM6DS3TR-C) at 833 Hz
+    - keeps the last seconds of motion in memory (ring buffer)
+    - detects a "click" (sudden change of acceleration) if the gun was aimed steadily before it
+    - sends 1 s before and 0.25 s after the shot over BLE (Nordic UART) to the app
+    - optionally reads an ADXL375 (D4/D5) and sends the peak g
 
-  Firmware zamerne nic nevyhodnocuje. Vsechna analyza je v appce,
-  takze ji ladis bez preflashovani desky.
+  The firmware deliberately evaluates nothing. All analysis is in the app,
+  so you can tune it without reflashing the board.
 
-  LED sviti = cekam na kalibraci gyra (poloz na stul na 2-3 s bez pohybu).
+  LED lit = waiting for gyro calibration (put it on a table for 2-3 s without moving).
 */
 
 #include <Arduino.h>
@@ -22,31 +22,31 @@
 
 using namespace xiao_nrf54l15;
 
-// typy musi byt nahore: Arduino IDE vklada prototypy funkci pred prvni funkci
+// types must be at the top: the Arduino IDE inserts function prototypes before the first function
 struct Sample { int16_t g[3]; int16_t a[3]; uint32_t t; };
 struct __attribute__((packed)) Header {
   uint8_t  magic[2];   // 'D','F'
-  uint8_t  type;       // 1 = vystrel, 2 = stav
+  uint8_t  type;       // 1 = shot, 2 = status
   uint8_t  version;
   uint16_t id;
-  uint16_t n;          // pocet vzorku gyra za hlavickou
-  uint16_t pre;        // index cvaknuti
-  uint16_t rate10;     // vzorkovani v Hz * 10
+  uint16_t n;          // number of gyro samples after the header
+  uint16_t pre;        // index of the click
+  uint16_t rate10;     // sample rate in Hz * 10
   float    dpsPerLsb;
-  float    bias[3];    // v LSB
-  float    grav[3];    // v g, kam miri "nahoru" v souradnicich desky
+  float    bias[3];    // in LSB
+  float    grav[3];    // in g, where "up" points in board coordinates
   float    peakJerk;   // g
-  float    adxlPeak;   // g, -1 = bez ADXL
+  float    adxlPeak;   // g, -1 = no ADXL
 };
 static_assert(sizeof(Header) == 48, "hlavicka musi mit 48 B");
 
-#define USE_ADXL375 1   // 0 = ADXL375 vubec neresit
+#define USE_ADXL375 1   // 0 = ignore the ADXL375 altogether
 
-// ---------------- nastaveni ----------------
-static const uint16_t PRE_N  = 833;    // vzorku pred cvaknutim (~1 s)
-static const uint16_t POST_N = 208;    // vzorku po cvaknuti (~0,25 s)
-static const uint16_t RING_N = 1200;   // musi byt > PRE_N + POST_N
-static float jerkThresholdG  = 0.35f;  // citlivost detekce, meni se z appky
+// ---------------- settings ----------------
+static const uint16_t PRE_N  = 833;    // samples before the click (~1 s)
+static const uint16_t POST_N = 208;    // samples after the click (~0.25 s)
+static const uint16_t RING_N = 1200;   // must be > PRE_N + POST_N
+static float jerkThresholdG  = 0.35f;  // detection sensitivity, changed from the app
 static const uint32_t REFRACTORY_MS = 1500;
 
 static const float GYRO_DPS_PER_LSB = 0.0175f;    // +-500 dps
@@ -74,7 +74,7 @@ static bool imuInit() {
          imuWrite(0x11, 0x74);     // CTRL2_G: 833 Hz, +-500 dps
 }
 
-// ---------------- ADXL375 (volitelny) ----------------
+// ---------------- ADXL375 (optional) ----------------
 static uint8_t adxlAddr = 0;
 
 static bool adxlWrite(uint8_t addr, uint8_t reg, uint8_t val) {
@@ -123,24 +123,24 @@ static float adxlReadG() {
   return sqrtf(x * x + y * y + z * z);
 }
 
-// ---------------- kruhovy buffer ----------------
+// ---------------- ring buffer ----------------
 static Sample ring[RING_N];
-static uint16_t head = 0;      // kam se zapise dalsi vzorek
+static uint16_t head = 0;      // where the next sample is written
 static uint32_t filled = 0;
 
-// vzorek "back" kroku do minulosti (0 = posledni)
+// sample "back" steps into the past (0 = latest)
 static const Sample& past(uint16_t back) {
   return ring[(head + RING_N - 1 - back) % RING_N];
 }
 
-// ---------------- kalibrace gyra ----------------
+// ---------------- gyro calibration ----------------
 static float bias[3] = {0, 0, 0};
 static bool biasValid = false;
 static int32_t calSum[3];
 static int16_t calMin[3], calMax[3];
 static uint16_t calN = 0;
 
-// Kdykoli je deska ~2 s uplne v klidu, prevezme se prumer jako nula gyra.
+// Whenever the board is completely still for ~2 s, the average is taken as the gyro zero.
 static void updateBias(const int16_t g[3]) {
   if (calN == 0) {
     for (int i = 0; i < 3; i++) { calSum[i] = 0; calMin[i] = calMax[i] = g[i]; }
@@ -149,7 +149,7 @@ static void updateBias(const int16_t g[3]) {
     calSum[i] += g[i];
     if (g[i] < calMin[i]) calMin[i] = g[i];
     if (g[i] > calMax[i]) calMax[i] = g[i];
-    if (calMax[i] - calMin[i] > 100) { calN = 0; return; }  // >1,75 dps = pohyb
+    if (calMax[i] - calMin[i] > 100) { calN = 0; return; }  // >1.75 dps = motion
   }
   if (++calN < 1666) return;
   bool plausible = true;
@@ -183,7 +183,7 @@ static bool bleSend(const uint8_t* data, size_t len) {
   return true;
 }
 
-// Prumer akcelerometru z okna 200-500 ms zpet = smer gravitace
+// accelerometer average over the window 200-500 ms back = gravity direction
 static void gravityVector(uint16_t from, uint16_t to, float out[3]) {
   int32_t s[3] = {0, 0, 0};
   for (uint16_t b = from; b < to; b++)
@@ -249,7 +249,7 @@ static void sendShot(float peakJerk, float adxlPeak) {
   bleSend((const uint8_t*)&sum, 2);
 }
 
-// prikazy z appky: "G" = posli stav, "T0.35" = nastav citlivost
+// commands from the app: "G" = send status, "T0.35" = set sensitivity
 static void handleCommands() {
   if (!bleuart.available()) return;
   delay(5);
@@ -274,7 +274,7 @@ static void startAdvertising() {
   Bluefruit.Advertising.start(0);
 }
 
-// ---------------- hlavni program ----------------
+// ---------------- main program ----------------
 static bool capturing = false;
 static uint16_t postCount = 0;
 static float capJerk = 0, capAdxl = -1;
@@ -284,10 +284,10 @@ static int16_t prevA[3] = {0, 0, 0};
 void setup() {
   Serial.begin(115200);
   pinMode(LED_BUILTIN, OUTPUT);
-  digitalWrite(LED_BUILTIN, LOW);     // LED je active-low
+  digitalWrite(LED_BUILTIN, LOW);     // the LED is active-low
 
   if (!imuInit()) {
-    while (true) {                    // rychle blikani = IMU nenalezeno
+    while (true) {                    // fast blinking = IMU not found
       Serial.println("IMU nenalezeno - mas verzi Sense?");
       digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
       delay(200);
@@ -338,11 +338,11 @@ void loop() {
 
   if (!capturing && spike && biasValid && filled >= RING_N &&
       millis() - lastShotMs > REFRACTORY_MS) {
-    // mirila zbran 200-500 ms pred tim v klidu? (odfiltruje manipulaci)
+    // was the gun aimed steadily 200-500 ms before? (filters out handling)
     int32_t motion = 0;
     for (uint16_t b = 166; b < 416; b++)
       for (int i = 0; i < 3; i++) motion += abs((int32_t)past(b).g[i] - (int32_t)bias[i]);
-    if (motion / 250 < 1140) {        // prumer < ~20 dps
+    if (motion / 250 < 1140) {        // average < ~20 dps
       capturing = true;
       postCount = 0;
       capJerk = 0;
@@ -360,7 +360,7 @@ void loop() {
       sendShot(capJerk, capAdxl);
       digitalWrite(LED_BUILTIN, HIGH);
       lastShotMs = millis();
-      filled = 0;                     // behem odesilani se nevzorkovalo
+      filled = 0;                     // nothing was sampled during sending
       calN = 0;
     }
   }

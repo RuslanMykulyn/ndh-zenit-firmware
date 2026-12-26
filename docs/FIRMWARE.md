@@ -114,30 +114,30 @@ Pokud už jste nahrával(a) `DryFireIDE.ino`, jádro máte. Jinak:
 2. Po startu (nebo po stisku reset na desce) má být:
 
    ```
-   NDH_Zenit 0.3.0 (proto 1). Napis ? pro napovedu.
-   BLE: reklama zapnuta (NDH-Zenit)
-   Osa hlavne neni zkalibrovana: hlaven k zemi a posli k
-   Nech desku 2 s v klidu...
+   NDH_Zenit 0.3.0 (proto 1). Type ? for help.
+   BLE: advertising (NDH-Zenit)
+   Barrel axis not calibrated: muzzle to the ground and send k
+   Keep the board still for 2 s...
    F:AxAAAAEAAAAAAIA/ ... (dlouhý řádek písmen a číslic)
-   Gyro vynulovano, muzes zacit.
+   Gyro zeroed, you can start.
    ```
 
    Dlouhé řádky začínající `F:` jsou **rámce protokolu** (base64). Nejsou čitelné a tak to má být. Pokud napíšete `?`, vypíše se nápověda.
-3. LED na desce (active-low): **svítí**, dokud není vynulované gyro a zkalibrovaná osa hlavně; **rychle bliká** = chyba IMU (v Serial Monitoru `CHYBA: IMU nenalezeno`); **krátké bliknutí** po každém výstřelu.
+3. LED na desce (active-low): **svítí**, dokud není vynulované gyro a zkalibrovaná osa hlavně; **rychle bliká** = chyba IMU (v Serial Monitoru `ERROR: IMU not found`); **krátké bliknutí** po každém výstřelu.
 4. Pokud se nic nevypíše, zkontrolujte port, baud a zda nahrání proběhlo; pošlete výpis.
 
 ## 6. Kalibrace
 
-1. **Nula gyra:** polož desku (nebo zbraň s deskou) a **2 s s ní nehýbej**. Firmware si nulu bere sám, kdykoli je deska v klidu. Vypíše `Gyro vynulovano, muzes zacit.` (Příkaz `z` vynutí nové nulování.)
-2. **Osa hlavně:** drž zbraň s deskou **hlavní kolmo k zemi, v klidu**, a do Serial Monitoru napiš **`k`** + Enter. Měří se 1 s. Vypíše `Hlaven ulozena: x y z` (hodnoty jsou jednotkový vektor). Při pohybu: `Kalibrace osy hlavne selhala…` (v protokolu ERROR 3). Hodnoty se ukládají do paměti desky, přežijí vypnutí; osa z dřívějšího `DryFireIDE.ino` zůstává platná (stejný klíč `barrel`).
+1. **Nula gyra:** polož desku (nebo zbraň s deskou) a **2 s s ní nehýbej**. Firmware si nulu bere sám, kdykoli je deska v klidu. Vypíše `Gyro zeroed, you can start.` (Příkaz `z` vynutí nové nulování.)
+2. **Osa hlavně:** drž zbraň s deskou **hlavní kolmo k zemi, v klidu**, a do Serial Monitoru napiš **`k`** + Enter. Měří se 1 s. Vypíše `Barrel axis saved: x y z` (hodnoty jsou jednotkový vektor). Při pohybu: `Barrel axis calibration failed…` (v protokolu ERROR 3). Hodnoty se ukládají do paměti desky, přežijí vypnutí; osa z dřívějšího `DryFireIDE.ino` zůstává platná (stejný klíč `barrel`).
 3. Dokud není osa zkalibrovaná, firmware výstřely **zachytává**, ale appka nemůže spočítat směry správně.
 
 ## 7. Zkouška cvaknutí a ověření USB rámců
 
-1. Napiš **`d`** (zapne stavový řádek jednou za sekundu: `stav: vzorku=… max_raz=… max_mikrofon=… prah=…`). Cvakni. `max_raz` a `max_mikrofon` ukazují, jak silný signál přišel; na vaší zbrani je ráz 3–11 g a zvuk 205–292.
-2. Po cvaknutí a ≈ 1 s má přijít řádek `Vystrel #1  raz=…  mikrofon=…` a za ním řádky `F:`.
+1. Napiš **`d`** (zapne stavový řádek jednou za sekundu: `status: samples=… max_shock=… max_mic=… threshold=…`). Cvakni. `max_shock` a `max_mic` ukazují, jak silný signál přišel; na vaší zbrani je ráz 3–11 g a zvuk 205–292.
+2. Po cvaknutí a ≈ 1 s má přijít řádek `Shot #1  shock=…  mic=…` a za ním řádky `F:`.
 3. Poznámky o zahozených rázech (zapnuté, vypnete je příkazem `n`) říkají, **proč se ráz nepočítá**, např.:
-   `(raz 3.10 g zahozen: pohyb pred razem)` nebo `(raz 4.20 g zahozen: bez zvuku, mikrofon=12)`. To je první věc k ladění (spec kap. 2 a 10).
+   `(shock 3.10 g discarded: motion before the shock)` nebo `(shock 4.20 g discarded: no sound, mic=12)`. To je první věc k ladění (spec kap. 2 a 10).
 4. **Rozbor rámců bez appky:** v Serial Monitoru označte výpis (Cmd+A), zkopírujte, vložte do textového souboru `vystup.txt` a spusťte v Terminálu ve složce balíčku:
 
    ```bash
@@ -188,7 +188,7 @@ Pro fázi 2 (spec 11.2). Pošlete: výpis Serial Monitoru (se zapnutým `d`), v�
 
 | Test | Úspěch | Co si zapsat |
 |---|---|---|
-| 10 cvaknutí na zbrani, mezi nimi klidné míření | zachyceno 10 / 10, žádné navíc | kolik řádků `Vystrel #`, kolik poznámek `zahozen` a proč |
+| 10 cvaknutí na zbrani, mezi nimi klidné míření | zachyceno 10 / 10, žádné navíc | kolik řádků `Shot #`, kolik poznámek `discarded` a proč |
 | manipulace (závěr, položení, ťuknutí) | 0 falešných výstřelů | hodnoty `raz`, `mikrofon` u falešných |
 | rychlé cvakání za sebou (výchozí `o300`) | druhý výstřel po ≤ 1 s zachycen | odstup, který ještě funguje |
 | USB rámce | `decode_usb_log.py` hlásí CRC OK | výpis skriptu |
@@ -224,7 +224,7 @@ vystrelu: 1, s dobrym CRC: 1
 
 ## 12. Jak firmware pracuje (pro vývojáře)
 
-- **Vzorkování:** `loop()` se točí bez čekání, v každém průchodu přečte stav IMU a když je nový vzorek, přečte ho. Vzorky mají časové razítko `micros()`. Pokud smyčku něco zdrží a vzorek vypadne (rozdíl času > 1,5 periody), chybějící vzorky se **dopočítají zopakováním posledního** (do 12), aby osa času zůstala rovnoměrná; při delší pauze se buffer zneplatní a znovu naplní (≈ 1 s). Počet vypadlých vzorků ukazuje stavový řádek (`vypadlo=`).
+- **Vzorkování:** `loop()` se točí bez čekání, v každém průchodu přečte stav IMU a když je nový vzorek, přečte ho. Vzorky mají časové razítko `micros()`. Pokud smyčku něco zdrží a vzorek vypadne (rozdíl času > 1,5 periody), chybějící vzorky se **dopočítají zopakováním posledního** (do 12), aby osa času zůstala rovnoměrná; při delší pauze se buffer zneplatní a znovu naplní (≈ 1 s). Počet vypadlých vzorků ukazuje stavový řádek (`missed=`).
 - **Kruhový buffer:** 640 vzorků po 16 B (1,54 s).
 - **Detekce (kap. 6.2):** vzorek, u kterého je norma rozdílu zrychlení oproti předchozímu ≥ práh, je kandidát t = 0. Pak se zkontroluje: nula gyra platná, buffer naplněný (≥ 416 vzorků), odstup od t = 0 minulého výstřelu ≥ nastavený, klid před (jen když je zapnutý příkazem `q1`). Pak se zachytí dalších 104 vzorků (0,25 s). Teprve potom se rozhodne podle zvuku: špička mikrofonu od 50 ms před rázem do konce záznamu ≥ práh, jinak se ráz zahodí jako ťuknutí (**odstup se v takovém případě nespotřebuje**).
 - **Okno výstřelu:** 520 vzorků = 416 před t = 0 včetně vzorku t = 0 na indexu 415 + 104 po. Hlavička nese skutečnou frekvenci z časových razítek, nulu gyra a osu hlavně platné v okamžiku výstřelu.

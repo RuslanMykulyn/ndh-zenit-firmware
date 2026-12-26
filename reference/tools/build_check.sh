@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Kontrolni preklad Arduino skece pro XIAO nRF54L15 bez Arduino IDE.
-# Pouziti:  NRF54_CORE=/cesta/k/jadru  build_check.sh skec.ino [skec2.ino ...]
+# Check build of an Arduino sketch for XIAO nRF54L15 without the Arduino IDE.
+# Usage:    NRF54_CORE=/path/to/core  build_check.sh sketch.ino [sketch2.ino ...]
 #
-# NRF54_CORE = slozka "nrf54l15clean" z naklonovaneho repozitare lolren/nrf54-arduino-core
-#              (obsahuje cores/, variants/, libraries/). Vychozi hodnota nize je jen priklad.
-# Skript:
-#  1) emuluje Arduino IDE: vlozi prototypy funkci pred prvni funkci (zachyti chybu poradi struct/typedef),
-#  2) prelozi jadro (objekty se cachuji v $CACHE), skec a linkne,
-#  3) vypise velikost firmwaru.
-# Je to rychla kontrola prekladu, NENI to nahrada za nahrani na desku.
+# NRF54_CORE = the "nrf54l15clean" folder from a cloned lolren/nrf54-arduino-core repository
+#              (contains cores/, variants/, libraries/). The default below is only an example.
+# The script:
+#  1) emulates the Arduino IDE: inserts function prototypes before the first function (catches struct/typedef order errors),
+#  2) compiles the core (objects are cached in $CACHE), the sketch, and links,
+#  3) prints the firmware size.
+# This is a quick compile check, NOT a replacement for uploading to the board.
 set -euo pipefail
 P="${NRF54_CORE:-/tmp/core_probe/repo/hardware/nrf54l15clean/nrf54l15clean}"
 CACHE="${BUILD_CACHE:-/tmp/nrf54_build_cache}"
-[ -d "$P/cores/nrf54l15" ] || { echo "Nenalezeno jadro v $P (nastav NRF54_CORE)"; exit 2; }
-[ $# -ge 1 ] || { echo "Pouziti: $0 skec.ino ..."; exit 2; }
+[ -d "$P/cores/nrf54l15" ] || { echo "Core not found in $P (set NRF54_CORE)"; exit 2; }
+[ $# -ge 1 ] || { echo "Usage: $0 sketch.ino ..."; exit 2; }
 C=$P/cores/nrf54l15
 L=$P/libraries/Nrf54L15-Clean-Implementation
 BF=$P/libraries/Bluefruit52Lib/src
@@ -28,9 +28,9 @@ CXXF="$CF -std=gnu++17 -fpermissive -fno-exceptions -fno-rtti -fno-threadsafe-st
 mkdir -p "$CACHE/obj"
 SRC_DIRS="$C $P/variants/xiao_nrf54l15 $L/src $BF"
 [ -d "$PREF" ] && SRC_DIRS="$SRC_DIRS $PREF"
-# 1) jadro (cache)
+# 1) core (cached)
 if [ ! -f "$CACHE/core.a" ]; then
-  echo ">> prekladam jadro (jednou, pak z cache) ..."
+  echo ">> compiling the core (once, then from cache) ..."
   i=0
   for f in $(find $SRC_DIRS \( -name '*.c' -o -name '*.cpp' -o -name '*.S' \) | sort); do
     i=$((i+1)); o=$CACHE/obj/o$i.o
@@ -43,14 +43,14 @@ if [ ! -f "$CACHE/core.a" ]; then
   rm -f "$CACHE/core.a"; arm-none-eabi-ar rcs "$CACHE/core.a" "$CACHE"/obj/o*.o
 fi
 S=$L/third_party/nordic_sdc/lib/nrf54l
-# 2) skece
+# 2) sketches
 for sk in "$@"; do
   echo "== $sk"
   T=$(mktemp -d)
   python3 -I - "$sk" "$T/sketch.cpp" <<'PY'
 import re,sys
 src=open(sys.argv[1],encoding='utf-8',errors='replace').read().split('\n')
-# Emulace Arduino: prototypy vsech funkci na nejvyssi urovni se vlozi pred prvni funkci.
+# Arduino emulation: prototypes of all top-level functions are inserted before the first function.
 fn=re.compile(r'^(?!\s)(?!(?:if|for|while|switch|else|return|struct|class|enum|typedef|namespace|union)\b)'
               r'((?:static\s+|inline\s+|const\s+|unsigned\s+|signed\s+|volatile\s+)*[A-Za-z_][\w:<>]*[\s\*&]+[A-Za-z_]\w*\s*\([^;{}]*\))\s*\{?\s*$')
 protos=[];first=None;depth=0

@@ -1,14 +1,14 @@
 /*
-  DryFireIDE - XIAO nRF54L15 Sense, vyhodnoceni primo v Arduino IDE (115200)
+  DryFireIDE - XIAO nRF54L15 Sense, evaluation directly in the Arduino IDE (115200)
 
-  Prikazy (napsat do Serial Monitoru / Plotteru a Enter):
-    d      zapnout/vypnout stavovy radek (po startu vypnuty)
-    k      kalibrace smeru hlavne: hlaven k zemi, drzet v klidu, poslat k
-    g      prepinac text <-> graf pro Serial Plotter (rovnou prekresli posledni vystrel)
-    p      vypsat znovu posledni vystrel
-    t2     citlivost detekce v g (mensi cislo = citlivejsi)
+  Commands (type into the Serial Monitor / Plotter and press Enter):
+    d      status line on/off (off after start)
+    k      barrel direction calibration: muzzle to the ground, hold still, send k
+    g      toggle text <-> graph for the Serial Plotter (redraws the last shot right away)
+    p      print the last shot again
+    t2     detection sensitivity in g (smaller number = more sensitive)
 
-  Skore i rady jsou orientacni, zatim neoverene na datech ze zbrane.
+  Score and advice are indicative only, not yet verified on data from a gun.
 */
 
 #include <Arduino.h>
@@ -17,22 +17,22 @@
 
 using namespace xiao_nrf54l15;
 
-// musi byt tady nahore: Arduino IDE vklada deklarace funkci pred prvni funkci
+// must be up here: the Arduino IDE inserts function declarations before the first function
 struct Sample { int16_t g[3]; int16_t a[3]; uint32_t t; };
 
-#define LEVAK 0                       // 1 = strelec levak (zrcadli rady)
+#define LEVAK 0                       // 1 = left-handed shooter (mirrors the advice)
 
-static const int PRE_N  = 416;        // 1 s pred cvaknutim (416 Hz)
-static const int POST_N = 104;        // 0,25 s po
+static const int PRE_N  = 416;        // 1 s before the click (416 Hz)
+static const int POST_N = 104;        // 0.25 s after
 static const int RING_N = 600;
 static const float DPS_PER_LSB = 0.0175f;
 static const float G_PER_LSB   = 0.000244f;
 
-static float thresholdG = 2.0f;       // namerene cvaknuti: raz cca 9-11 g
-static const int32_t MIC_MIN = 100;   // namerene cvaknuti: cca 265-275, tuknuti pod 20
+static float thresholdG = 2.0f;       // measured click: shock about 9-11 g
+static const int32_t MIC_MIN = 100;   // measured click: about 265-275, a tap below 20
 static bool graphMode = false;
-static bool diag = false;              // stavovy radek kazdou sekundu (prikaz d)
-static float barrel[3] = {1, 0, 0};   // smer hlavne v souradnicich desky
+static bool diag = false;              // status line every second (command d)
+static float barrel[3] = {1, 0, 0};   // barrel direction in board coordinates
 static bool barrelOk = false;
 static Preferences prefs;
 
@@ -66,7 +66,7 @@ static void pushSample(const Sample& s) {
   if (filled < RING_N) filled++;
 }
 
-// ---------- mikrofon (jen informativne) ----------
+// ---------- microphone (informative only) ----------
 static const size_t MIC_N = 160;
 static Pdm mic;
 alignas(4) static int16_t micBuf[3][MIC_N];
@@ -99,7 +99,7 @@ static void serviceMic() {
   }
 }
 
-// ---------- nula gyra: prevezme se, kdykoli je deska 2 s v klidu ----------
+// ---------- gyro zero: taken whenever the board is still for 2 s ----------
 static float zero[3] = {0, 0, 0};
 static bool zeroOk = false;
 static void updateZero(const int16_t g[3]) {
@@ -126,7 +126,7 @@ static void updateZero(const int16_t g[3]) {
   n = 0;
 }
 
-// ---------- vektory ----------
+// ---------- vectors ----------
 static float dot(const float* a, const float* b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
 static void cross(const float* a, const float* b, float* o) {
   o[0] = a[1]*b[2] - a[2]*b[1];
@@ -140,9 +140,9 @@ static bool normalize(float* v) {
   return true;
 }
 
-// ---------- posledni vystrel ----------
+// ---------- last shot ----------
 static const int N = PRE_N + POST_N;
-static float tx[N], ty[N];            // stopa v mrad, + vpravo, + nahoru
+static float tx[N], ty[N];            // trace in mrad, + right, + up
 static float dtS = 1.0f / 416;
 static float lastJerk = 0;
 static int32_t lastMic = 0;
@@ -151,9 +151,9 @@ static float scoreSum = 0;
 static bool haveShot = false;
 static float mHold, mPress, mAfter, mDirX, mDirY;
 static int mScore;
-static float mImpX, mImpY;            // kam by sla rana od zamerneho bodu, cm na 10 m
+static float mImpX, mImpY;            // where the hit would go from the aim point, cm at 10 m
 
-static int idx(float ms) {            // index vzorku v case ms od cvaknuti
+static int idx(float ms) {            // sample index at time ms from the click
   int i = PRE_N - 1 + (int)lroundf(ms / 1000.0f / dtS);
   return i < 0 ? 0 : (i >= N ? N - 1 : i);
 }
@@ -177,13 +177,13 @@ static bool analyze() {
     const Sample& s = past(N - 1 - k);
     float w[3], v[3];
     for (int i = 0; i < 3; i++) w[i] = (s.g[i] - zero[i]) * DPS_PER_LSB * 0.0174533f;  // rad/s
-    cross(w, barrel, v);              // kam se hybe usti
+    cross(w, barrel, v);              // where the muzzle is moving
     x += dot(v, right) * dtS * 1000;
     y += dot(v, up) * dtS * 1000;
     tx[k] = x;
     ty[k] = y;
   }
-  const int brk = idx(-10);           // tesne pred dopadem uderniku
+  const int brk = idx(-10);           // just before the striker hits
   const float bx = tx[brk], by = ty[brk];
   for (int k = 0; k < N; k++) { tx[k] -= bx; ty[k] -= by; }
 
@@ -194,14 +194,14 @@ static bool analyze() {
   cy /= (h1 - h0);
   for (int k = h0; k < h1; k++) sq += (tx[k] - cx) * (tx[k] - cx) + (ty[k] - cy) * (ty[k] - cy);
   mHold = sqrtf(sq / (h1 - h0));
-  mImpX = -cx;                        // zamerny bod = prumer behem mireni
+  mImpX = -cx;                        // aim point = average during aiming
   mImpY = -cy;
 
   mPress = 0;
   for (int k = h1; k <= brk; k++) mPress = max(mPress, hypotf(tx[k], ty[k]));
   mAfter = 0;
   for (int k = idx(30); k < N; k++) mAfter = max(mAfter, hypotf(tx[k], ty[k]));
-  mDirX = -tx[idx(-100)];             // pohyb za poslednich 100 ms
+  mDirX = -tx[idx(-100)];             // motion over the last 100 ms
   mDirY = -ty[idx(-100)];
   mScore = constrain((int)lroundf(100 - 3 * mPress), 0, 100);
   return true;
@@ -220,7 +220,7 @@ static const char* advice(int hour) {
   }
 }
 
-// stred (+) = kam jsi miril, X = kam by sla rana
+// centre (+) = where you aimed, X = where the hit would go
 static void drawTarget() {
   const int W = 41, H = 17;
   char grid[H][W + 1];
@@ -283,7 +283,7 @@ static void printText() {
   }
 }
 
-// 50 bodu po 20 ms = presne jedna obrazovka Serial Plotteru
+// 50 points of 20 ms = exactly one Serial Plotter screen
 static void printGraph() {
   for (int p = 0; p < 50; p++) {
     const int ms = -750 + p * 20;
@@ -297,7 +297,7 @@ static void printGraph() {
 
 static void report() { if (graphMode) printGraph(); else printText(); }
 
-static void resetAfterPause() {       // behem vypisu se nemerilo
+static void resetAfterPause() {       // nothing was measured during printing
   filled = 0;
   mic.stopStream();
   startMic();
@@ -314,7 +314,7 @@ static void calibrateBarrel() {
     n++;
   }
   if (n < 200) { Serial.println("Kalibrace selhala, zkus znovu."); return; }
-  for (int i = 0; i < 3; i++) a[i] = -a[i] / n;   // hlaven dolu: nahoru = opak hlavne
+  for (int i = 0; i < 3; i++) a[i] = -a[i] / n;   // muzzle down: up = opposite of the barrel
   if (!normalize(a)) { Serial.println("Kalibrace selhala, zkus znovu."); return; }
   memcpy(barrel, a, sizeof(barrel));
   barrelOk = true;
@@ -377,7 +377,7 @@ void loop() {
   handleCommand();
   serviceMic();
 
-  // stavovy radek: je videt, jestli se meri a jak silne signaly chodi
+  // status line: shows whether sampling runs and how strong the signals are
   static uint32_t lastDiag = 0;
   static int samples = 0;
   static float maxJerk = 0, maxRot = 0;
@@ -418,10 +418,10 @@ void loop() {
   if (!capturing) {
     updateZero(s.g);
     if (!zeroOk || filled < RING_N || millis() - lastShot < 1500 || jerk < 0.4f * thresholdG) return;
-    int32_t motion = 0;               // pohyb 0,5 az 0,2 s pred razem
+    int32_t motion = 0;               // motion 0.5 to 0.2 s before the shock
     for (int b = 83; b < 208; b++)
       for (int i = 0; i < 3; i++) motion += abs(past(b).g[i] - (int32_t)zero[i]);
-    const bool still = motion / 125 < 1140;   // < cca 20 dps
+    const bool still = motion / 125 < 1140;   // < about 20 dps
     if (jerk >= thresholdG && still) {
       capturing = true;
       postCount = 0;
@@ -442,7 +442,7 @@ void loop() {
 
   capturing = false;
   lastMic = micPeak;
-  if (lastMic < MIC_MIN) {            // raz bez zvuku = tuknuti, ne cvaknuti
+  if (lastMic < MIC_MIN) {            // shock without sound = a tap, not a click
     if (!graphMode) {
       Serial.print("(raz bez cvaknuti, ignoruji: mikrofon=");
       Serial.print(lastMic);

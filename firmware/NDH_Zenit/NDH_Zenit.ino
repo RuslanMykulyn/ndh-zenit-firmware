@@ -1,31 +1,31 @@
 /*
-  NDH_Zenit - firmware v1 (0.3.0) pro Seeed XIAO nRF54L15 Sense
-  Jadro: "nRF54L15 Boards" (lolren/nrf54-arduino-core), deska "XIAO nRF54L15 / Sense"
+  NDH_Zenit - firmware v1 (0.3.0) for Seeed XIAO nRF54L15 Sense
+  Core: "nRF54L15 Boards" (lolren/nrf54-arduino-core), board "XIAO nRF54L15 / Sense"
 
-  Co dela:
-    - cte IMU (LSM6DS3TR-C) na 416 Hz a drzi kruhovy buffer (640 vzorku = 1,54 s)
-    - pozna cvaknuti (kap. 6.2 specifikace): ras + zvuk + nula gyra + odstup (klid pred razem jen na vyzadani, q1)
-    - po detekci dozaznamena 0,25 s, ulozi okno 520 vzorku do jednoho z 6 mist v RAM
-      (416 pred t=0 vcetne vzorku t=0 na indexu 415, plus 104 po) a posle ho
-      pres Bluetooth (vlastni GATT sluzba) a pres USB serial (radky F:<base64>)
-    - odesilani NEBLOKUJE vzorkovani: loop() posila po kusech a mezitim cte IMU dal
-    - prijima prikazy pres BLE (Control) a pres USB (radky C:<base64>, nebo textove)
-    - prikaz 0x0A POWER_OFF (parametr 0xA5) vypne desku do System OFF; probudi ji jen kratky stisk
-      tlacitka USER (po BLE se probudit nejde); po probuzeni deska nabehne jako po resetu
+  What it does:
+    - reads the IMU (LSM6DS3TR-C) at 416 Hz and keeps a ring buffer (640 samples = 1.54 s)
+    - detects a click (spec ch. 6.2): shock + sound + gyro zero + gap (stillness before the shock only on request, q1)
+    - after detection records another 0.25 s, stores a 520-sample window in one of 6 RAM slots
+      (416 before t=0 including the t=0 sample at index 415, plus 104 after) and sends it
+      over Bluetooth (custom GATT service) and USB serial (F:<base64> lines)
+    - sending does NOT BLOCK sampling: loop() sends in pieces and keeps reading the IMU in between
+    - accepts commands over BLE (Control) and over USB (C:<base64> lines, or plain text)
+    - command 0x0A POWER_OFF (parameter 0xA5) puts the board into System OFF; only a short press
+      of the USER button wakes it (it cannot be woken over BLE); it then boots as after a reset
 
-  Firmware nic nehodnoti (zadne skore, zadne rady). Posila surova data a metadata.
-  Protokol: docs/PROTOCOL.md, kodovani ramcu v protocol.h.
+  The firmware judges nothing (no score, no advice). It sends raw data and metadata.
+  Protocol: docs/PROTOCOL.md, frame encoding in protocol.h.
 
-  Stav: napsano; preklad a overeni viz docs/FIRMWARE.md. Verze 0.3.0 (rychle taseni: bez podminky
-  klidu, prah zvuku 120, odstup 300 ms) je zatim jen prelozena a zkousena na pocitaci, na desce neoverena.
+  Status: written; for compilation and verification see docs/FIRMWARE.md. Version 0.3.0 (fast draw: no
+  stillness condition, sound threshold 120, gap 300 ms) is so far only compiled and tried on a computer, not verified on a board.
 
-  Textove prikazy v Serial Monitoru (115200, Enter na konci), vse je nepovinne:
-    ?      napoveda        s   vypis stavu            d   stavovy radek kazdou sekundu
-    n      zahozene razy   z   vynulovat gyro         k   kalibrace osy hlavne
-    t2.5   prah razu v g   m120  prah zvuku           o300   odstup mezi vystrely v ms
-    q0/q1  podminka klidu pred razem vyp/zap          l0/l1  zivy prenos vyp/zap
-    r12    znovu poslat vystrel c. 12                 x   vychozi prahy (osa hlavne zustane)
-    v      vypnout desku (System OFF), probudit tlacitkem USER
+  Text commands in the Serial Monitor (115200, Enter at the end), all optional:
+    ?      help                   s   print status          d   status line every second
+    n      discarded shocks       z   zero the gyro         k   calibrate the barrel axis
+    t2.5   shock threshold in g   m120  sound threshold     o300   gap between shots in ms
+    q0/q1  stillness before the shock off/on               l0/l1  live stream off/on
+    r12    resend shot no. 12     x   default thresholds (the barrel axis is kept)
+    v      power off the board (System OFF), wake it with the USER button
 */
 
 #include <Arduino.h>
@@ -37,96 +37,96 @@
 
 using namespace xiao_nrf54l15;
 
-// RAM: 6 vystrelu po 6,3 kB + jadro s Bluetooth se nevejde do 96 kB, ktere ma deska pri zapnute
-// "VPR Support" (vychozi). V Arduino IDE: Tools > VPR Support > Disabled. Viz docs/FIRMWARE.md.
+// RAM: 6 shots of 6.3 kB + the core with Bluetooth do not fit into the 96 kB the board has with
+// "VPR Support" enabled (default). In the Arduino IDE: Tools > VPR Support > Disabled. See docs/FIRMWARE.md.
 #if defined(NRF54L15_CLEAN_VPR_ENABLED) && (NRF54L15_CLEAN_VPR_ENABLED != 0)
-#error "NDH_Zenit: v menu Tools nastav VPR Support = Disabled (Reclaim RAM for Non-VPR Sketches), jinak se firmware nevejde do RAM. Viz docs/FIRMWARE.md."
+#error "NDH_Zenit: in the Tools menu set VPR Support = Disabled (Reclaim RAM for Non-VPR Sketches), otherwise the firmware does not fit into RAM. See docs/FIRMWARE.md."
 #endif
 
 // ====================================================================================
-// Typy musi byt tady nahore: Arduino IDE vklada deklarace funkci pred prvni funkci.
+// Types must be up here: the Arduino IDE inserts function declarations before the first function.
 // ====================================================================================
 struct Sample { int16_t g[3]; int16_t a[3]; uint32_t t; };
 
 struct ShotSlot {
   bool valid;
   NdhShotMeta meta;
-  uint16_t crc;                                          // CRC-16 pres data, pocita se jednou
-  uint8_t data[NDH_SHOT_SAMPLES * NDH_SAMPLE_BYTES];     // vzorky uz ve formatu na drate
+  uint16_t crc;                                          // CRC-16 over data, computed once
+  uint8_t data[NDH_SHOT_SAMPLES * NDH_SAMPLE_BYTES];     // samples already in wire format
 };
 
-// jeden odesilaci kanal (BLE nebo USB); kazdy ma vlastni poradi ramcu a frontu vystrelu
+// one send channel (BLE or USB); each has its own frame sequence and shot queue
 struct TxChan {
   bool isBle;
-  uint16_t pend[8];            // id vystrelu ceka na odeslani
+  uint16_t pend[8];            // shot ids waiting to be sent
   uint8_t pendN;
-  bool busy;                   // prave se posila vystrel
+  bool busy;                   // a shot is being sent right now
   uint16_t id;
-  uint8_t stage;               // 0 header, 1 kusy, 2 konec
-  uint16_t off;                // index dalsiho vzorku
-  uint8_t seq;                 // poradi ramcu (modulo 256)
+  uint8_t stage;               // 0 header, 1 chunks, 2 end
+  uint16_t off;                // index of the next sample
+  uint8_t seq;                 // frame sequence (modulo 256)
   bool wantStatus;
-  uint8_t errMask;             // bit n = poslat ERROR n
+  uint8_t errMask;             // bit n = send ERROR n
   uint32_t liveSeen;
-  bool ready;                  // v frame[] je hotovy ramec, ktery se jeste neodeslal
+  bool ready;                  // frame[] holds a finished frame that has not been sent yet
   uint8_t frame[NDH_MAX_FRAME + 4];
   uint16_t frameLen;
   uint32_t lastProgressMs;
   char line[344];              // USB: "F:" + base64 + "\n"
   uint16_t lineLen;
   uint16_t linePos;
-  bool needNl;                 // radek se prerusil, pred dalsim poslat '\n'
+  bool needNl;                 // a line was interrupted, send '\n' before the next one
 };
 
 // ====================================================================================
-// Nastaveni a konstanty
+// Settings and constants
 // ====================================================================================
 #define FW_MAJOR 0
 #define FW_MINOR 3
 #define FW_PATCH 0
 #define FW_STRING "0.3.0"
 
-static const int PRE_N   = 416;       // 1 s pred cvaknutim (416 Hz), vcetne vzorku t=0
-static const int POST_N  = 104;       // 0,25 s po
+static const int PRE_N   = 416;       // 1 s before the click (416 Hz), including the t=0 sample
+static const int POST_N  = 104;       // 0.25 s after
 static const int SHOT_N  = NDH_SHOT_SAMPLES;   // 520
-static const int RING_N  = 640;       // >= 1,25 s plus rezerva
-static const int SLOTS   = 6;         // vystrelu drzenych v RAM (spec: aspon 5)
+static const int RING_N  = 640;       // >= 1.25 s plus a reserve
+static const int SLOTS   = 6;         // shots kept in RAM (spec: at least 5)
 static const float DPS_PER_LSB = 0.0175f;
 static const float G_PER_LSB   = 0.000244f;
 static const uint32_t SAMPLE_PERIOD_US = 2403;   // 1e6 / 416
-static const int MAX_FILL = 12;       // az tolik vypadlych vzorku se dopocita (zopakovanim posledniho)
+static const int MAX_FILL = 12;       // up to this many dropped samples are filled in (by repeating the last one)
 
 static const float    JERK_MIN = 0.05f, JERK_MAX = 16.0f;
 static const uint16_t GAP_MIN = 300, GAP_MAX = 2000;
-static const int32_t  STILL_LIMIT_LSB = 1140;    // cca 20 dps: prumer souctu |gyro - nula| pres 3 osy
+static const int32_t  STILL_LIMIT_LSB = 1140;    // about 20 dps: mean of the sum of |gyro - zero| over 3 axes
 
-// vychozi (a ulozitelne do Preferences) hodnoty; stejne jako profil 'normal' v appce.
-// Klid pred razem je vypnuty: rychly vystrel z taseni (0,5-0,7 s) zadny klid nema, manipulaci filtruje appka.
+// default (and storable in Preferences) values; the same as the 'normal' profile in the app.
+// Stillness before the shock is off: a fast shot from the draw (0.5-0.7 s) has none, the app filters out handling.
 static const float    JERK_DEF  = 2.0f;
-static const uint16_t MIC_DEF   = 120;     // cvaknuti na desce 137+, taseni nejvys 96
-static const uint16_t GAP_DEF   = 300;     // kratky, aby uchopeni neschovalo vystrel hned po nem
+static const uint16_t MIC_DEF   = 120;     // click on the board 137+, draw at most 96
+static const uint16_t GAP_DEF   = 300;     // short, so that gripping the gun does not hide a shot right after it
 static const bool     STILL_DEF = false;
-// zvysit, kdyz se maji ulozena nastaveni detekce znovu prevest na vychozi
+// increase when stored detection settings should be reset to the defaults again
 static const uint8_t  SETTINGS_REV = 2;
 static float    jerkG  = JERK_DEF;
 static uint16_t micMin = MIC_DEF;
 static uint16_t gapMs  = GAP_DEF;
 static bool     stillOn = STILL_DEF;
 
-static float barrel[3] = {1, 0, 0};   // osa hlavne v souradnicich desky
+static float barrel[3] = {1, 0, 0};   // barrel axis in board coordinates
 static bool  barrelOk = false;
 static Preferences prefs;
 static bool prefsDirty = false;
 static uint32_t prefsDirtyAt = 0;
 
-static bool diagOn = false;           // stavovy radek kazdou sekundu (prikaz d)
-static bool notesOn = true;           // poznamky o zahozenych razech (prikaz n)
+static bool diagOn = false;           // status line every second (command d)
+static bool notesOn = true;           // notes about discarded shocks (command n)
 
-static_assert(RING_N >= SHOT_N + 16, "ring musi pojmout cele okno vystrelu");
-static_assert(sizeof(float) == 4, "float musi mit 4 B");
+static_assert(RING_N >= SHOT_N + 16, "the ring must hold the whole shot window");
+static_assert(sizeof(float) == 4, "float must be 4 B");
 
 // ====================================================================================
-// IMU (z DryFireIDE.ino, overeno na hardwaru; zmeneno jen zpracovani chyb)
+// IMU (from DryFireIDE.ino, verified on hardware; only error handling changed)
 // ====================================================================================
 static Twim imuBus(nrf54l15::TWIM30_BASE);
 static bool imuBusStarted = false;
@@ -156,7 +156,7 @@ static bool imuInit() {
          imuWrite(0x11, 0x64);        // CTRL2_G: 416 Hz, +-500 dps
 }
 
-// kruhovy buffer
+// ring buffer
 static Sample ring[RING_N];
 static int head = 0, filled = 0;
 static const Sample& past(int back) { return ring[(head + RING_N - 1 - back) % RING_N]; }
@@ -167,7 +167,7 @@ static void pushSample(const Sample& s) {
   if (filled < RING_N) filled++;
 }
 
-// vraci true, kdyz je nove cteni; false = nic noveho (nebo chyba sbernice, ta se pocita)
+// returns true on a new reading; false = nothing new (or a bus error, which is counted)
 static bool readSample(Sample& s) {
   uint8_t status = 0, r[12];
   if (!imuRead(0x1E, &status, 1)) { if (imuFail < 255) imuFail++; return false; }
@@ -181,13 +181,13 @@ static bool readSample(Sample& s) {
 }
 
 // ====================================================================================
-// Mikrofon (z DryFireIDE.ino, overeno): metrika = (max - min) / 100 na blok 10 ms
+// Microphone (from DryFireIDE.ino, verified): metric = (max - min) / 100 per 10 ms block
 // ====================================================================================
 static const size_t MIC_N = 160;
 static Pdm mic;
 alignas(4) static int16_t micBuf[3][MIC_N];
 static uint8_t nextBuf = 1;
-static int32_t micHist[5] = {0};      // poslednich 5 bloku = 50 ms
+static int32_t micHist[5] = {0};      // last 5 blocks = 50 ms
 static uint8_t micPos = 0;
 static int32_t micPeak = 0;
 static bool capturing = false;
@@ -216,7 +216,7 @@ static void serviceMic() {
 }
 
 // ====================================================================================
-// Text na USB (nesmi rozbit radky F:)
+// Text on USB (must not break F: lines)
 // ====================================================================================
 static TxChan chBle, chUsb;
 
@@ -226,7 +226,7 @@ static bool usbTextOk(size_t n) {
 
 static void logLine(const char* s) {
   const size_t n = strlen(s);
-  if (!usbTextOk(n)) return;           // zahodit radsi nez blokovat nebo prerusit F: radek
+  if (!usbTextOk(n)) return;           // rather drop than block or interrupt an F: line
   Serial.write((const uint8_t*)s, n);
   Serial.write((const uint8_t*)"\n", 1);
 }
@@ -240,7 +240,7 @@ static void logfmt(const char* fmt, ...) {
   logLine(buf);
 }
 
-// float bez printf("%f") (v newlib-nano nemusi byt zapnuty)
+// float without printf("%f") (may not be enabled in newlib-nano)
 static void fmtF(char* d, size_t n, float v, int dec) {
   const bool neg = v < 0;
   if (neg) v = -v;
@@ -253,16 +253,16 @@ static void fmtF(char* d, size_t n, float v, int dec) {
 }
 
 // ====================================================================================
-// Nula gyra: prevezme se, kdykoli je deska 2 s v klidu (z DryFireIDE.ino, overeno)
+// Gyro zero: taken whenever the board is still for 2 s (from DryFireIDE.ino, verified)
 // ====================================================================================
 static float zero[3] = {0, 0, 0};
 static bool zeroOk = false;
-static bool zeroForce = false;        // prikaz 0x01: vynutit nove nulovani
+static bool zeroForce = false;        // command 0x01: force a new zeroing
 static int32_t zSum[3];
 static int16_t zLo[3], zHi[3];
 static int zN = 0;
 
-// 0 = zatim nic, 1 = nula nastavena, -1 = pohyb nebo nepravdepodobna nula
+// 0 = nothing yet, 1 = zero set, -1 = motion or implausible zero
 static int zeroStep(const int16_t g[3]) {
   for (int i = 0; i < 3; i++) {
     if (zN == 0) { zSum[i] = 0; zLo[i] = zHi[i] = g[i]; }
@@ -271,7 +271,7 @@ static int zeroStep(const int16_t g[3]) {
     if (g[i] > zHi[i]) zHi[i] = g[i];
   }
   for (int i = 0; i < 3; i++)
-    if (zHi[i] - zLo[i] > 200) { zN = 0; return -1; }       // > 3,5 dps = pohyb
+    if (zHi[i] - zLo[i] > 200) { zN = 0; return -1; }       // > 3.5 dps = motion
   if (++zN < 832) return 0;                                  // 2 s
   bool ok = true;
   for (int i = 0; i < 3; i++)
@@ -284,7 +284,7 @@ static int zeroStep(const int16_t g[3]) {
 }
 
 // ====================================================================================
-// Vektory (z DryFireIDE.ino)
+// Vectors (from DryFireIDE.ino)
 // ====================================================================================
 static float dot(const float* a, const float* b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
 static bool normalize(float* v) {
@@ -295,11 +295,11 @@ static bool normalize(float* v) {
 }
 
 // ====================================================================================
-// Vystrely v RAM
+// Shots in RAM
 // ====================================================================================
 static ShotSlot slots[SLOTS];
 static uint8_t slotNext = 0;
-static uint16_t shotCounter = 0;      // id posledniho ulozeneho vystrelu (0 = zadny)
+static uint16_t shotCounter = 0;      // id of the last stored shot (0 = none)
 
 static ShotSlot* findSlot(uint16_t id) {
   for (int i = 0; i < SLOTS; i++)
@@ -314,9 +314,9 @@ static uint8_t shotsInRam() {
 }
 
 // ====================================================================================
-// Baterie [ODHAD]: delic na desce + SAADC pres BoardControl::sampleBatteryMilliVolts.
-// Procenta = linearne 3300..4200 mV (stejne jako sampleBatteryPercent v jadre).
-// Na hardwaru neoverene. 255 = neznamo (zadna baterie, nebo cteni selhalo).
+// Battery [ESTIMATE]: on-board divider + SAADC via BoardControl::sampleBatteryMilliVolts.
+// Percent = linear 3300..4200 mV (same as sampleBatteryPercent in the core).
+// Not verified on hardware. 255 = unknown (no battery, or the read failed).
 // ====================================================================================
 static uint8_t batteryPct = 255;
 static int32_t batteryMv = 0;
@@ -327,7 +327,7 @@ static void measureBattery() {
   int32_t mv = 0;
   if (BoardControl::sampleBatteryMilliVolts(&mv)) {
     batteryMv = mv;
-    if (mv < 2500) batteryPct = 255;                 // pod 2,5 V: baterie neni pripojena [ODHAD]
+    if (mv < 2500) batteryPct = 255;                 // below 2.5 V: no battery connected [ESTIMATE]
     else if (mv <= 3300) batteryPct = 0;
     else if (mv >= 4200) batteryPct = 100;
     else batteryPct = (uint8_t)((mv - 3300) * 100 / 900);
@@ -339,7 +339,7 @@ static void measureBattery() {
 }
 
 // ====================================================================================
-// BLE: vlastni GATT sluzba z docs/PROTOCOL.md
+// BLE: custom GATT service from docs/PROTOCOL.md
 // ====================================================================================
 static const uint8_t UUID_SVC[16]  = NDH_UUID_LE(0x01);
 static const uint8_t UUID_CTRL[16] = NDH_UUID_LE(0x02);
@@ -358,7 +358,7 @@ static bool bleWasActive = false;
 static uint8_t mtuTries = 0;
 static uint32_t mtuNextTryAt = 0;
 
-// prikazy z BLE se jen zaradi do fronty, zpracuji se v loop()
+// commands from BLE are only queued, they are processed in loop()
 static volatile uint8_t cmdHead = 0, cmdTail = 0;
 static uint8_t cmdBuf[8][8];
 static uint8_t cmdLen[8];
@@ -366,15 +366,15 @@ static uint8_t cmdLen[8];
 static void onCtrlWrite(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
   (void)conn_hdl; (void)chr;
   const uint8_t next = (cmdHead + 1) & 7;
-  if (next == cmdTail || len == 0) return;           // fronta plna: prikaz se zahodi
+  if (next == cmdTail || len == 0) return;           // queue full: the command is dropped
   const uint8_t n = len > 8 ? 8 : (uint8_t)len;
   memcpy(cmdBuf[cmdHead], data, n);
   cmdLen[cmdHead] = n;
   cmdHead = next;
 }
 
-// nejvetsi ramec, ktery ted jde poslat jednou notifikaci: min(MTU - 3, delka datoveho paketu - 7)
-// (jadro neumi fragmentovat, proto se bere i delka paketu; viz docs/FIRMWARE.md)
+// largest frame that can go out in one notification now: min(MTU - 3, data packet length - 7)
+// (the core cannot fragment, so the packet length counts too; see docs/FIRMWARE.md)
 static uint16_t bleLimit() {
   if (!bleOk || !Bluefruit.connected()) return 0;
   uint16_t lim = Bluefruit.rawRadio().maxNotificationValueLength();
@@ -390,8 +390,8 @@ static void startAdv() {
   Bluefruit.Advertising.clearData();
   Bluefruit.ScanResponse.clearData();
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
-  Bluefruit.Advertising.addService(dfService);       // UUID sluzby v reklame (Web Bluetooth filtruje podle ni)
-  Bluefruit.ScanResponse.addName();                  // jmeno "NDH-Zenit" se do reklamy s 128bit UUID nevejde
+  Bluefruit.Advertising.addService(dfService);       // service UUID in the advertisement (Web Bluetooth filters by it)
+  Bluefruit.ScanResponse.addName();                  // the name "NDH-Zenit" does not fit into the advertisement next to a 128-bit UUID
   Bluefruit.Advertising.restartOnDisconnect(true);
   Bluefruit.Advertising.setInterval(32, 244);
   Bluefruit.Advertising.setFastTimeout(30);
@@ -406,15 +406,15 @@ static void updateInfo(uint16_t mtu) {
 }
 
 static bool bleSetup() {
-  Bluefruit.autoConnLed(false);                      // LED ridime my
-  Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);      // chceme MTU 247 a dlouhe pakety
+  Bluefruit.autoConnLed(false);                      // we drive the LED ourselves
+  Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);      // we want MTU 247 and long packets
   if (!Bluefruit.begin(1, 0)) return false;
   Bluefruit.setName("NDH-Zenit");
   Bluefruit.setTxPower(0);
 
   if (dfService.begin() != ERROR_NONE) return false;
 
-  // poradi je dulezite: begin() charakteristiky ji prida do posledni zahajene sluzby
+  // order matters: a characteristic's begin() adds it to the last started service
   chCtrl.setProperties(CHR_PROPS_WRITE | CHR_PROPS_WRITE_WO_RESP);
   chCtrl.setPermission(SECMODE_NO_ACCESS, SECMODE_OPEN);
   chCtrl.setMaxLen(16);
@@ -437,17 +437,17 @@ static bool bleSetup() {
 }
 
 // ====================================================================================
-// Prikazy
+// Commands
 // ====================================================================================
 static bool liveOn = false;
 
-// vypnuti (prikaz 0x0A): prikaz jen nastavi priznak, vypne se az v servicePowerOff() v loop()
+// power off (command 0x0A): the command only sets a flag, servicePowerOff() in loop() does the shutdown
 static bool powerOffReq = false;
-static uint8_t powerOffSrc = 0;       // kanal, ze ktereho prikaz prisel (0 = BLE, 1 = USB)
+static uint8_t powerOffSrc = 0;       // channel the command came from (0 = BLE, 1 = USB)
 static uint32_t powerOffReqAt = 0;
-static const uint32_t POWEROFF_TX_WAIT_MS = 2000;   // nejdele tak dlouho se pocka na dokonceni odesilani vystrelu
+static const uint32_t POWEROFF_TX_WAIT_MS = 2000;   // wait at most this long for a shot to finish sending
 
-// zadosti o odpoved (STATUS / ERROR) pro vsechny aktivni kanaly
+// requests for a reply (STATUS / ERROR) on all active channels
 static void wantStatusAll() { chBle.wantStatus = true; chUsb.wantStatus = true; }
 static void wantErrorAll(uint8_t code) {
   chBle.errMask |= (uint8_t)(1u << code);
@@ -455,7 +455,7 @@ static void wantErrorAll(uint8_t code) {
 }
 
 static void enqueueShot(TxChan& c, uint16_t id) {
-  if (c.pendN >= 8) {                                 // plna fronta: zahodit nejstarsi
+  if (c.pendN >= 8) {                                 // queue full: drop the oldest
     for (int i = 1; i < 8; i++) c.pend[i - 1] = c.pend[i];
     c.pendN = 7;
   }
@@ -475,15 +475,15 @@ static void saveSettings() {
 
 static void loadSettings() {
   prefs.begin("dryfire", false);
-  // osa hlavne: stejny klic jako v DryFireIDE.ino, drivejsi kalibrace zustane platna
+  // barrel axis: same key as in DryFireIDE.ino, an earlier calibration stays valid
   float b[3];
   barrelOk = prefs.getBytes("barrel", b, sizeof(b)) == sizeof(b);
   if (barrelOk) {
     const float n = sqrtf(dot(b, b));
-    if (!(n > 0.9f && n < 1.1f)) barrelOk = false;    // nesmysl nebo NaN
+    if (!(n > 0.9f && n < 1.1f)) barrelOk = false;    // garbage or NaN
   }
   if (barrelOk) memcpy(barrel, b, sizeof(barrel));
-  // prahy ulozene starsim firmwarem se zahodi (zapsaly by zpet klid pred razem a odstup 1 s)
+  // thresholds stored by older firmware are discarded (they would restore stillness before the shock and a 1 s gap)
   if (prefs.getUChar("rev", 1) < SETTINGS_REV) { markPrefsDirty(); return; }
   const float j = prefs.getFloat("jerk", JERK_DEF);
   if (j >= JERK_MIN && j <= JERK_MAX) jerkG = j;
@@ -495,9 +495,9 @@ static void loadSettings() {
   stillOn = prefs.getUChar("still", STILL_DEF ? 1 : 0) != 0;
 }
 
-// --- kalibrace osy hlavne (neblokujici: vzorky se sbiraji z bezneho toku) ---
+// --- barrel axis calibration (non-blocking: samples come from the normal stream) ---
 static const int   CAL_N = 416;                       // 1 s
-static const float CAL_RANGE_G = 0.30f;               // [ODHAD] nejvetsi rozkmit jedne osy behem kalibrace
+static const float CAL_RANGE_G = 0.30f;               // [ESTIMATE] largest swing of one axis during calibration
 static bool calActive = false;
 static int calN = 0;
 static float calSum[3], calLo[3], calHi[3];
@@ -513,7 +513,7 @@ static void failBarrelCal() {
   calActive = false;
   wantErrorAll(NDH_ERR_BARREL);
   wantStatusAll();
-  logLine("Kalibrace osy hlavne selhala (pohyb nebo spatny smer). Drz desku v klidu, hlaven k zemi.");
+  logLine("Barrel axis calibration failed (motion or wrong direction). Hold the board still, muzzle to the ground.");
 }
 
 static void barrelFeed(const Sample& s) {
@@ -532,9 +532,9 @@ static void barrelFeed(const Sample& s) {
     if (calHi[i] - calLo[i] > CAL_RANGE_G) ok = false;
   }
   const float norm = sqrtf(dot(m, m));
-  if (!(norm > 0.85f && norm < 1.15f)) ok = false;    // v klidu ma byt 1 g
+  if (!(norm > 0.85f && norm < 1.15f)) ok = false;    // at rest it should be 1 g
   if (!ok) { failBarrelCal(); return; }
-  float a[3] = {-m[0], -m[1], -m[2]};                 // hlaven dolu: osa hlavne = opak namerene gravitace
+  float a[3] = {-m[0], -m[1], -m[2]};                 // muzzle down: barrel axis = opposite of the measured gravity
   if (!normalize(a)) { failBarrelCal(); return; }
   memcpy(barrel, a, sizeof(barrel));
   barrelOk = true;
@@ -542,24 +542,24 @@ static void barrelFeed(const Sample& s) {
   prefs.putBytes("barrel", barrel, sizeof(barrel));
   char x[16], y[16], z[16];
   fmtF(x, sizeof(x), barrel[0], 2); fmtF(y, sizeof(y), barrel[1], 2); fmtF(z, sizeof(z), barrel[2], 2);
-  logfmt("Hlaven ulozena: %s %s %s", x, y, z);
+  logfmt("Barrel axis saved: %s %s %s", x, y, z);
   wantStatusAll();
 }
 
 static void startZeroForce() {
   zeroForce = true;
   zN = 0;
-  logLine("Nulovani gyra: drz desku 2 s v klidu...");
+  logLine("Zeroing the gyro: hold the board still for 2 s...");
 }
 
-// provede prikaz; src: 0 = BLE, 1 = USB (odpoved jde na kanal, ze ktereho prikaz prisel)
+// executes a command; src: 0 = BLE, 1 = USB (the reply goes to the channel the command came from)
 static void applyCommand(const NdhCommand& c, uint8_t src) {
   TxChan& me = (src == 0) ? chBle : chUsb;
   switch (c.code) {
-    case NDH_CMD_ZERO:   startZeroForce(); return;     // vysledek (STATUS / ERROR) prijde po dokonceni
+    case NDH_CMD_ZERO:   startZeroForce(); return;     // the result (STATUS / ERROR) comes after it finishes
     case NDH_CMD_BARREL: startBarrelCal(); return;
     case NDH_CMD_JERK:
-      if (c.f >= JERK_MIN && c.f <= JERK_MAX) { jerkG = c.f; markPrefsDirty(); }   // NaN a mimo rozsah se ignoruje
+      if (c.f >= JERK_MIN && c.f <= JERK_MAX) { jerkG = c.f; markPrefsDirty(); }   // NaN and out of range are ignored
       break;
     case NDH_CMD_MIC:
       micMin = c.u16; markPrefsDirty();
@@ -580,17 +580,17 @@ static void applyCommand(const NdhCommand& c, uint8_t src) {
     case NDH_CMD_STATUS:
       break;
     case NDH_CMD_POWEROFF:
-      if (c.u8 != NDH_POWEROFF_MAGIC) {                // jina hodnota = ignorovat (ochrana proti nahodnemu zapisu)
-        logLine("POWER_OFF ignorovano: spatny parametr (ma byt 0xA5).");
+      if (c.u8 != NDH_POWEROFF_MAGIC) {                // any other value = ignore (protection against an accidental write)
+        logLine("POWER_OFF ignored: wrong parameter (must be 0xA5).");
         return;
       }
       if (!powerOffReq) {
         powerOffReq = true;
         powerOffSrc = src;
         powerOffReqAt = millis();
-        logLine("POWER_OFF prijato, vypnu se po dokonceni zachytu a odesilani.");
+        logLine("POWER_OFF received, powering off after capture and sending finish.");
       }
-      return;                                          // zadny STATUS: deska se za chvili odpoji
+      return;                                          // no STATUS: the board disconnects shortly
     case NDH_CMD_RESEND:
       if (findSlot(c.u16)) { enqueueShot(me, c.u16); return; }
       me.errMask |= (uint8_t)(1u << NDH_ERR_UNKNOWN_SHOT);
@@ -598,11 +598,11 @@ static void applyCommand(const NdhCommand& c, uint8_t src) {
     default:
       return;
   }
-  me.wantStatus = true;                                // potvrzeni zmeny: aktualni STATUS
+  me.wantStatus = true;                                // confirm the change: current STATUS
 }
 
 // ====================================================================================
-// Detekce a zachyt vystrelu (kap. 6.2)
+// Shot detection and capture (ch. 6.2)
 // ====================================================================================
 static float prevA[3] = {0, 0, 0};
 static bool havePrevA = false;
@@ -614,7 +614,7 @@ static bool haveLastShot = false;
 static uint32_t lastNoteMs = 0;
 static uint32_t ledBlinkUntil = 0;
 
-// statistika pro stavovy radek
+// statistics for the status line
 static uint32_t stSamples = 0, stDropped = 0, stRejZero = 0, stRejGap = 0, stRejMove = 0, stRejMic = 0, stShots = 0;
 static float stMaxJerk = 0, stMaxRot = 0;
 static int32_t stMaxMic = 0;
@@ -627,11 +627,11 @@ static void note(const char* why, float jerk, int32_t micv) {
   lastNoteMs = now;
   char j[16];
   fmtF(j, sizeof(j), jerk, 2);
-  if (micv >= 0) logfmt("(raz %s g zahozen: %s, mikrofon=%ld)", j, why, (long)micv);
-  else logfmt("(raz %s g zahozen: %s)", j, why);
+  if (micv >= 0) logfmt("(shock %s g discarded: %s, mic=%ld)", j, why, (long)micv);
+  else logfmt("(shock %s g discarded: %s)", j, why);
 }
 
-// klid 200-500 ms pred razem (okno 83..207 vzorku zpet, jako v DryFireIDE.ino)
+// stillness 200-500 ms before the shock (window 83..207 samples back, as in DryFireIDE.ino)
 static bool stillBefore() {
   int32_t motion = 0;
   for (int b = 83; b < 208; b++)
@@ -641,15 +641,15 @@ static bool stillBefore() {
 
 static void finishCapture() {
   capturing = false;
-  if (micPeak < (int32_t)micMin) {                     // raz bez cvaknuti = tuknuti, ne vystrel
+  if (micPeak < (int32_t)micMin) {                     // shock without a click = a tap, not a shot
     stRejMic++;
-    note("bez zvuku", capJerk, micPeak);
+    note("no sound", capJerk, micPeak);
     return;
   }
 
   ShotSlot& sl = slots[slotNext];
   slotNext = (uint8_t)((slotNext + 1) % SLOTS);
-  // kdyz se prepisuje misto, ktere se prave posila, odesilani se zrusi (id uz nesedi)
+  // if the slot being overwritten is being sent, sending is cancelled (the id no longer matches)
   sl.valid = false;
   if (++shotCounter == 0) shotCounter = 1;
 
@@ -659,7 +659,7 @@ static void finishCapture() {
   }
   sl.crc = ndh_crc16(NDH_CRC_INIT, sl.data, sizeof(sl.data));
 
-  // skutecna frekvence z casovych znacek (po vyplneni mezer rovnomerna)
+  // actual rate from the timestamps (uniform after filling gaps)
   const uint32_t dt = past(0).t - past(SHOT_N - 1).t;
   float rate = dt ? (float)(SHOT_N - 1) * 1e6f / (float)dt : 416.0f;
   if (rate < 300.0f || rate > 500.0f) rate = 416.0f;
@@ -689,10 +689,10 @@ static void finishCapture() {
 
   char j[16];
   fmtF(j, sizeof(j), capJerk, 2);
-  logfmt("Vystrel #%u  raz=%s g  mikrofon=%ld  rate=%u", (unsigned)m.id, j, (long)micPeak, (unsigned)(m.rate10 / 10));
+  logfmt("Shot #%u  shock=%s g  mic=%ld  rate=%u", (unsigned)m.id, j, (long)micPeak, (unsigned)(m.rate10 / 10));
 }
 
-// zivy prenos: 8 vzorku se zprumeruje (416 / 8 = 52 Hz), 4 takove vzorky = jeden paket
+// live stream: 8 samples are averaged (416 / 8 = 52 Hz), 4 of those = one packet
 static int32_t liveSum[6];
 static uint8_t liveCnt = 0, liveFilled = 0;
 static uint8_t liveTmp[NDH_LIVE_SAMPLES * NDH_SAMPLE_BYTES];
@@ -722,7 +722,7 @@ static void invalidateBuffer() {
   stRefills++;
 }
 
-// jeden vzorek do bufferu a do detekce; synthetic = dopocitany za vypadly vzorek
+// one sample into the buffer and detection; synthetic = filled in for a dropped sample
 static void processSample(const Sample& s, bool synthetic) {
   pushSample(s);
 
@@ -745,16 +745,16 @@ static void processSample(const Sample& s, bool synthetic) {
     if (calActive) barrelFeed(s);
     if (liveOn) liveFeed(s);
 
-    // nula gyra
+    // gyro zero
     if (zeroForce) {
       const int r = zeroStep(s.g);
       if (r == 1) {
         zeroForce = false; zeroOk = true;
-        logLine("Gyro vynulovano.");
+        logLine("Gyro zeroed.");
         wantStatusAll();
       } else if (r == -1) {
         zeroForce = false;
-        logLine("Nulovani gyra selhalo: hybala se deska. Poloz ji a zkus znovu.");
+        logLine("Gyro zeroing failed: the board moved. Put it down and try again.");
         wantErrorAll(NDH_ERR_ZERO);
         wantStatusAll();
       }
@@ -762,7 +762,7 @@ static void processSample(const Sample& s, bool synthetic) {
       if (zeroStep(s.g) == 1) {
         const bool first = !zeroOk;
         zeroOk = true;
-        if (first) { logLine("Gyro vynulovano, muzes zacit."); wantStatusAll(); }
+        if (first) { logLine("Gyro zeroed, you can start."); wantStatusAll(); }
       }
     }
   }
@@ -774,24 +774,24 @@ static void processSample(const Sample& s, bool synthetic) {
   }
   if (synthetic || jerk < jerkG) return;
 
-  // ras je dost silny: ostatni podminky z 6.2
+  // the shock is strong enough: the remaining conditions from 6.2
   const uint32_t now = millis();
-  if (!zeroOk) { stRejZero++; note("gyro neni vynulovano", jerk, -1); return; }
-  if (filled < PRE_N) { note("buffer se jeste plni", jerk, -1); return; }
-  if (haveLastShot && (uint32_t)(now - lastShotMs) < gapMs) { stRejGap++; note("odstup od minuleho", jerk, -1); return; }
-  if (stillOn && !stillBefore()) { stRejMove++; note("pohyb pred razem", jerk, -1); return; }
+  if (!zeroOk) { stRejZero++; note("gyro not zeroed", jerk, -1); return; }
+  if (filled < PRE_N) { note("buffer still filling", jerk, -1); return; }
+  if (haveLastShot && (uint32_t)(now - lastShotMs) < gapMs) { stRejGap++; note("too soon after the last one", jerk, -1); return; }
+  if (stillOn && !stillBefore()) { stRejMove++; note("motion before the shock", jerk, -1); return; }
 
-  capturing = true;                                    // t = 0 je tento vzorek
+  capturing = true;                                    // t = 0 is this sample
   postCount = 0;
   capJerk = jerk;
   trigMs = now;
   zN = 0;
   micPeak = 0;
-  for (int i = 0; i < 5; i++) if (micHist[i] > micPeak) micPeak = micHist[i];   // 50 ms pred razem
+  for (int i = 0; i < 5; i++) if (micHist[i] > micPeak) micPeak = micHist[i];   // 50 ms before the shock
 }
 
-// vlozi vzorek; vypadle vzorky (smycka byla zdrzena) dopocita zopakovanim posledniho,
-// aby osa casu zustala rovnomerna [ODHAD: na hardwaru neoverene]
+// inserts a sample; fills in dropped samples (the loop was delayed) by repeating the last one,
+// so the time axis stays uniform [ESTIMATE: not verified on hardware]
 static Sample lastS;
 static bool haveLastS = false;
 
@@ -808,7 +808,7 @@ static void ingest(const Sample& s) {
           processSample(f, true);
         }
       } else {
-        invalidateBuffer();                            // dlouha pauza: buffer neni souvisly
+        invalidateBuffer();                            // long pause: the buffer is not continuous
       }
     }
   }
@@ -824,9 +824,9 @@ static void serviceImu(uint32_t now) {
       if (imuInit()) {
         imuOk = true; imuFail = 0; haveLastS = false; havePrevA = false;
         invalidateBuffer();
-        logLine("IMU v poradku.");
+        logLine("IMU OK.");
       } else {
-        logLine("CHYBA: IMU nenalezeno (mas verzi Sense?)");
+        logLine("ERROR: IMU not found (do you have the Sense version?)");
         wantErrorAll(NDH_ERR_IMU);
       }
     }
@@ -834,7 +834,7 @@ static void serviceImu(uint32_t now) {
   }
   Sample s;
   if (readSample(s)) ingest(s);
-  else if (imuFail > 100) {                            // sbernice dlouho nereaguje
+  else if (imuFail > 100) {                            // the bus has not responded for a long time
     imuOk = false;
     imuRetryAt = now;
     wantErrorAll(NDH_ERR_IMU);
@@ -843,7 +843,7 @@ static void serviceImu(uint32_t now) {
 }
 
 // ====================================================================================
-// Odesilani (BLE a USB): ramce se skladaji po jednom a posilaji, jak je misto
+// Sending (BLE and USB): frames are built one at a time and sent as space allows
 // ====================================================================================
 static NdhStatus makeStatus() {
   NdhStatus st;
@@ -858,7 +858,7 @@ static NdhStatus makeStatus() {
   st.shotsInRam = shotsInRam();
   st.lastId = shotCounter;
   for (int i = 0; i < 3; i++) st.axis[i] = barrel[i];
-  st.uptimeMs = millis();                              // stejny cas jako tMs v SHOT_HEADER (oboji millis())
+  st.uptimeMs = millis();                              // same clock as tMs in SHOT_HEADER (both millis())
   return st;
 }
 
@@ -873,7 +873,7 @@ static void resetChan(TxChan& c) {
   c.needNl = false;
 }
 
-// sestavi dalsi ramec do c.frame; vraci true, kdyz je ramec pripraven
+// builds the next frame into c.frame; returns true when a frame is ready
 static bool buildNext(TxChan& c, uint16_t lim) {
   if (c.ready) return true;
   uint8_t* f = c.frame;
@@ -894,7 +894,7 @@ static bool buildNext(TxChan& c, uint16_t lim) {
   }
 
   if (!c.busy && c.pendN > 0 && lim >= NDH_HEADER_FRAME) {
-    // pouze vystrel, ktery je porad v RAM
+    // only a shot that is still in RAM
     while (c.pendN > 0 && !findSlot(c.pend[0])) {
       for (int i = 1; i < c.pendN; i++) c.pend[i - 1] = c.pend[i];
       c.pendN--;
@@ -911,7 +911,7 @@ static bool buildNext(TxChan& c, uint16_t lim) {
 
   if (c.busy) {
     ShotSlot* sl = findSlot(c.id);
-    if (!sl) { c.busy = false; return false; }         // misto bylo prepsano
+    if (!sl) { c.busy = false; return false; }         // the slot was overwritten
     if (c.stage == 0) {
       if (lim < NDH_HEADER_FRAME) return false;
       c.frameLen = (uint16_t)ndh_build_header(f, c.seq++, sl->meta);
@@ -937,7 +937,7 @@ static bool buildNext(TxChan& c, uint16_t lim) {
     return true;
   }
 
-  // zivy prenos, jen kdyz kanal nic jineho nedela
+  // live stream, only when the channel has nothing else to do
   if (liveOn && c.liveSeen != liveSeq && lim >= NDH_LIVE_FRAME) {
     c.liveSeen = liveSeq;
     c.frameLen = (uint16_t)ndh_build_live(f, c.seq++, livePkt);
@@ -948,14 +948,14 @@ static bool buildNext(TxChan& c, uint16_t lim) {
 }
 
 static void serviceBleTx(uint32_t now) {
-  for (int n = 0; n < 6; n++) {                        // nekolik ramcu na pruchod, fronta jadra ma 8 mist
+  for (int n = 0; n < 6; n++) {                        // several frames per pass, the core queue has 8 slots
     const uint16_t lim = bleLimit();
     if (!buildNext(chBle, lim)) return;
     if (chData.notify(chBle.frame, chBle.frameLen)) {
       chBle.ready = false;
       chBle.lastProgressMs = now;
     } else {
-      if ((uint32_t)(now - chBle.lastProgressMs) > 3000) {   // notifikace nejde 3 s: vystrel se zahodi z fronty
+      if ((uint32_t)(now - chBle.lastProgressMs) > 3000) {   // notification fails for 3 s: the shot is dropped from the queue
         chBle.ready = false;
         chBle.busy = false;
         chBle.lastProgressMs = now;
@@ -967,7 +967,7 @@ static void serviceBleTx(uint32_t now) {
 
 static void serviceUsbTx(uint32_t now) {
   TxChan& c = chUsb;
-  // 1) nejdriv dokoncit rozepsany radek
+  // 1) first finish the line in progress
   if (c.lineLen == 0) {
     if (!buildNext(c, NDH_MAX_FRAME)) return;
     size_t p = 0;
@@ -981,7 +981,7 @@ static void serviceUsbTx(uint32_t now) {
     c.ready = false;
     c.lastProgressMs = now;
   }
-  // 2) poslat tolik, kolik se vejde, bez cekani
+  // 2) send as much as fits, without waiting
   const int avail = Serial.availableForWrite();
   if (avail > 0) {
     uint16_t n = (uint16_t)(c.lineLen - c.linePos);
@@ -991,7 +991,7 @@ static void serviceUsbTx(uint32_t now) {
     c.lastProgressMs = now;
     if (c.linePos >= c.lineLen) { c.lineLen = 0; c.linePos = 0; }
   } else if ((uint32_t)(now - c.lastProgressMs) > 3000) {
-    // USB nic neodebira (zadny hostitel?): radek zahodit, pristi zacne novym radkem
+    // nothing is reading USB (no host?): drop the line, the next one starts on a new line
     c.needNl = c.linePos > 0;
     c.lineLen = 0;
     c.linePos = 0;
@@ -1003,11 +1003,11 @@ static void serviceUsbTx(uint32_t now) {
 static void serviceTx(uint32_t now) {
   if (bleOk) {
     const bool active = bleActive();
-    if (active && !bleWasActive) {                     // klient zapnul notifikace
+    if (active && !bleWasActive) {                     // the client enabled notifications
       resetChan(chBle);
       chBle.seq = 0;
       chBle.liveSeen = liveSeq;
-      chBle.wantStatus = true;                         // hned poslat STATUS
+      chBle.wantStatus = true;                         // send STATUS right away
       chBle.lastProgressMs = now;
     } else if (!active && bleWasActive) {
       resetChan(chBle);
@@ -1020,7 +1020,7 @@ static void serviceTx(uint32_t now) {
 }
 
 // ====================================================================================
-// BLE pomocne sluzby: prikazy z fronty, MTU, Info
+// BLE housekeeping: queued commands, MTU, Info
 // ====================================================================================
 static void serviceBle(uint32_t now) {
   if (!bleOk) return;
@@ -1039,7 +1039,7 @@ static void serviceBle(uint32_t now) {
   const uint16_t mtu = Bluefruit.rawRadio().currentAttMtu();
   if (mtu != infoMtuShown) updateInfo(mtu);
 
-  // kdyz klient MTU/delku paketu sam nezvysil, zkusime to z desky [ODHAD: na hardwaru neoverene]
+  // if the client did not raise MTU/packet length itself, try from the board [ESTIMATE: not verified on hardware]
   if (bleLimit() < 180 && mtuTries < 4 && (int32_t)(now - mtuNextTryAt) >= 0) {
     mtuTries++;
     mtuNextTryAt = now + 2000;
@@ -1052,7 +1052,7 @@ static void serviceBle(uint32_t now) {
 }
 
 // ====================================================================================
-// USB: prichozi radky (C:<base64> a textove prikazy)
+// USB: incoming lines (C:<base64> and text commands)
 // ====================================================================================
 static char rxLine[96];
 static uint8_t rxLen = 0;
@@ -1062,21 +1062,21 @@ static uint32_t rxLastMs = 0;
 static void printStatusText() {
   char j[16];
   fmtF(j, sizeof(j), jerkG, 2);
-  logfmt("stav: fw=%s gyro=%s osa=%s prah_razu=%sg prah_zvuku=%u odstup=%ums klid=%s live=%s",
-       FW_STRING, zeroOk ? "OK" : "CEKA", barrelOk ? "OK" : "CHYBI", j, (unsigned)micMin,
-       (unsigned)gapMs, stillOn ? "zap" : "vyp", liveOn ? "zap" : "vyp");
-  logfmt("      vystrelu_v_RAM=%u posledni_id=%u baterie=%u%% (%ld mV) ble=%s mtu=%u limit_ramce=%u",
+  logfmt("status: fw=%s gyro=%s axis=%s shock_threshold=%sg sound_threshold=%u gap=%ums still=%s live=%s",
+       FW_STRING, zeroOk ? "OK" : "WAIT", barrelOk ? "OK" : "MISSING", j, (unsigned)micMin,
+       (unsigned)gapMs, stillOn ? "on" : "off", liveOn ? "on" : "off");
+  logfmt("      shots_in_RAM=%u last_id=%u battery=%u%% (%ld mV) ble=%s mtu=%u frame_limit=%u",
        (unsigned)shotsInRam(), (unsigned)shotCounter, (unsigned)batteryPct, (long)batteryMv,
-       !bleOk ? "nefunguje" : (Bluefruit.connected() ? (bleActive() ? "pripojeno" : "pripojeno, bez notifikaci") : "nepripojeno"),
+       !bleOk ? "not working" : (Bluefruit.connected() ? (bleActive() ? "connected" : "connected, no notifications") : "not connected"),
        (unsigned)((bleOk && Bluefruit.connected()) ? Bluefruit.rawRadio().currentAttMtu() : 0), (unsigned)bleLimit());
 }
 
 static void printHelp() {
-  logLine("NDH_Zenit " FW_STRING ". Prikazy: ? s d n z k t<g> m<n> o<ms> q0/1 l0/1 r<id> x v");
-  logLine("  z=nulovat gyro  k=osa hlavne (hlaven k zemi)  t2.5=prah razu v g  m120=prah zvuku");
-  logLine("  o300=odstup ms  q=podminka klidu  l=zivy prenos  r12=znovu poslat vystrel 12");
-  logLine("  d=stavovy radek  n=poznamky o zahozenych razech  s=stav  x=vychozi prahy");
-  logLine("  v=VYPNOUT desku (System OFF); probudi ji jen kratky stisk tlacitka USER");
+  logLine("NDH_Zenit " FW_STRING ". Commands: ? s d n z k t<g> m<n> o<ms> q0/1 l0/1 r<id> x v");
+  logLine("  z=zero gyro  k=barrel axis (muzzle to ground)  t2.5=shock threshold in g  m120=sound threshold");
+  logLine("  o300=gap ms  q=stillness condition  l=live stream  r12=resend shot 12");
+  logLine("  d=status line  n=notes on discarded shocks  s=status  x=default thresholds");
+  logLine("  v=POWER OFF the board (System OFF); only a short press of the USER button wakes it");
 }
 
 static void handleText(char* s) {
@@ -1085,14 +1085,14 @@ static void handleText(char* s) {
   switch (s[0]) {
     case '?': printHelp(); return;
     case 's': printStatusText(); return;
-    case 'd': diagOn = !diagOn; logfmt("stavovy radek %s", diagOn ? "zapnut" : "vypnut"); return;
-    case 'n': notesOn = !notesOn; logfmt("poznamky o zahozenych razech %s", notesOn ? "zapnuty" : "vypnuty"); return;
+    case 'd': diagOn = !diagOn; logfmt("status line %s", diagOn ? "on" : "off"); return;
+    case 'n': notesOn = !notesOn; logfmt("notes on discarded shocks %s", notesOn ? "on" : "off"); return;
     case 'z': c.code = NDH_CMD_ZERO; break;
     case 'k': c.code = NDH_CMD_BARREL; break;
     case 'x':
       jerkG = JERK_DEF; micMin = MIC_DEF; gapMs = GAP_DEF; stillOn = STILL_DEF; markPrefsDirty();
       wantStatusAll();
-      logLine("Prahy vraceny na vychozi (osa hlavne zustala).");
+      logLine("Thresholds reset to defaults (barrel axis kept).");
       return;
     case 't':
       for (char* p = s; *p; p++) if (*p == ',') *p = '.';
@@ -1138,15 +1138,15 @@ static void serviceSerialIn(uint32_t now) {
     if (rxLen < sizeof(rxLine) - 1) rxLine[rxLen++] = (char)ch;
     else rxOver = true;
   }
-  // Serial Monitor s volbou "No line ending": textovy prikaz se provede po 60 ms ticha.
-  // Radky C: (z Web Serial) se timeoutem nikdy nezpracuji, jen koncem radku.
+  // Serial Monitor set to "No line ending": a text command runs after 60 ms of silence.
+  // C: lines (from Web Serial) are never processed on timeout, only on end of line.
   if (rxLen > 0 && (uint32_t)(now - rxLastMs) > 60) {
     const bool isC = rxLen >= 2 && rxLine[0] == 'C' && rxLine[1] == ':';
     if (!isC) {
       if (!rxOver) handleLine(rxLine, rxLen);
       rxLen = 0;
       rxOver = false;
-    } else if ((uint32_t)(now - rxLastMs) > 2000) {      // neuplny radek C: se po 2 s zahodi
+    } else if ((uint32_t)(now - rxLastMs) > 2000) {      // an incomplete C: line is dropped after 2 s
       rxLen = 0;
       rxOver = false;
     }
@@ -1154,8 +1154,8 @@ static void serviceSerialIn(uint32_t now) {
 }
 
 // ====================================================================================
-// LED (active-low): svieti = ceka na nulu nebo kalibraci osy, rychle blika = chyba IMU,
-// kratke bliknuti po vystrelu
+// LED (active-low): lit = waiting for the gyro zero or axis calibration, fast blink = IMU error,
+// short blink after a shot
 // ====================================================================================
 static int ledLast = -1;
 
@@ -1169,7 +1169,7 @@ static void serviceLed(uint32_t now) {
 }
 
 // ====================================================================================
-// Stavovy radek, baterie, ukladani nastaveni
+// Status line, battery, saving settings
 // ====================================================================================
 static uint32_t lastDiagMs = 0;
 
@@ -1184,8 +1184,8 @@ static void serviceDiag(uint32_t now) {
     fmtF(r, sizeof(r), stMaxRot, 1);
     fmtF(j, sizeof(j), stMaxJerk, 2);
     fmtF(p, sizeof(p), jerkG, 2);
-    logfmt("stav: vzorku=%lu gyro=%s osa=%s max_otaceni=%s max_raz=%s max_mikrofon=%ld prah=%s vypadlo=%lu zahozeno(nula/odstup/pohyb/zvuk)=%lu/%lu/%lu/%lu",
-         (unsigned long)stSamples, zeroOk ? "OK" : "CEKA", barrelOk ? "OK" : "CHYBI", r, j, (long)stMaxMic, p,
+    logfmt("status: samples=%lu gyro=%s axis=%s max_rotation=%s max_shock=%s max_mic=%ld threshold=%s missed=%lu discarded(zero/gap/motion/sound)=%lu/%lu/%lu/%lu",
+         (unsigned long)stSamples, zeroOk ? "OK" : "WAIT", barrelOk ? "OK" : "MISSING", r, j, (long)stMaxMic, p,
          (unsigned long)stDropped, (unsigned long)stRejZero, (unsigned long)stRejGap,
          (unsigned long)stRejMove, (unsigned long)stRejMic);
   }
@@ -1198,7 +1198,7 @@ static void serviceBattery(uint32_t now) {
   if (capturing || calActive || zeroForce) return;
   if (batteryDone && (uint32_t)(now - batteryAt) < 60000UL) return;
   batteryAt = now;
-  measureBattery();                                    // blokuje cca 5+ ms, vypadle vzorky se dopocitaji
+  measureBattery();                                    // blocks for about 5+ ms, dropped samples are filled in
 }
 
 static void servicePrefs(uint32_t now) {
@@ -1206,17 +1206,17 @@ static void servicePrefs(uint32_t now) {
 }
 
 // ====================================================================================
-// Vypnuti: System OFF s probuzenim tlacitkem USER (prikaz 0x0A, USB text "p")
-// Postup podle prikladu LowPowerSystemOffWakeButton z jadra (PowerManager::systemOffNoRetention,
-// GPIO SENSE low na tlacitku). Po probuzeni deska nabehne jako po resetu (bez retence RAM),
-// nastaveni zustane v Preferences. [NEOVERENO NA HARDWARU, spotreba v System OFF neprirenena]
+// Power off: System OFF with wake-up by the USER button (command 0x0A, USB text "v")
+// Follows the core's LowPowerSystemOffWakeButton example (PowerManager::systemOffNoRetention,
+// GPIO SENSE low on the button). On wake-up the board boots as after a reset (no RAM retention),
+// settings stay in Preferences. [NOT VERIFIED ON HARDWARE, System OFF current not measured]
 // ====================================================================================
 static PowerManager g_powerManager;
-static_assert(kPinUserButton.port == 0, "probuzeni tlacitkem je pripravene jen pro port P0");
+static_assert(kPinUserButton.port == 0, "button wake-up is only implemented for port P0");
 
 static void armButtonWake() {
   (void)Gpio::configure(kPinUserButton, GpioDirection::kInput, GpioPull::kDisabled);
-  // probuzeni ze System OFF jde pres GPIO DETECT (SENSE), ne pres obycejne preruseni
+  // wake-up from System OFF goes through GPIO DETECT (SENSE), not an ordinary interrupt
   uint32_t cnf = NRF_P0->PIN_CNF[kPinUserButton.pin];
   cnf &= ~GPIO_PIN_CNF_SENSE_Msk;
   cnf |= (GPIO_PIN_CNF_SENSE_Low << GPIO_PIN_CNF_SENSE_Pos);
@@ -1225,21 +1225,21 @@ static void armButtonWake() {
 
 static bool buttonHeld() {
   bool high = true;
-  return Gpio::read(kPinUserButton, &high) && !high;   // tlacitko je active-low
+  return Gpio::read(kPinUserButton, &high) && !high;   // the button is active-low
 }
 
 static void powerOffNow() {
-  logLine("Vypinam (System OFF). Probudit: kratky stisk tlacitka USER.");
+  logLine("Powering off (System OFF). To wake: short press of the USER button.");
 
-  if (prefsDirty) saveSettings();                      // nastaveni musi prezit
+  if (prefsDirty) saveSettings();                      // settings must survive
 
-  // BLE: zakazat znovu zapnuti reklamy, odpojit klienta a pockat (nejvyse 400 ms); bez spojeni se preskoci
+  // BLE: stop advertising from restarting, disconnect the client and wait (400 ms at most); skipped without a connection
   if (bleOk) {
     Bluefruit.Advertising.restartOnDisconnect(false);
     Bluefruit.Advertising.stop();
     BLEConnection* conn = Bluefruit.Connection(0);
     if (Bluefruit.connected() && conn) {
-      delay(60);                                       // posledni notifikace z fronty jadra necha odejit
+      delay(60);                                       // let the last notifications in the core queue go out
       conn->disconnect();
       const uint32_t t0 = millis();
       while (Bluefruit.connected() && (uint32_t)(millis() - t0) < 400) delay(5);
@@ -1247,32 +1247,32 @@ static void powerOffNow() {
     }
   }
 
-  mic.stopStream();                                    // mikrofon (omezeny timeout v jadre)
-  if (imuBusStarted && imuOk) {                        // IMU do power-down (CTRL1_XL, CTRL2_G = 0)
+  mic.stopStream();                                    // microphone (bounded timeout in the core)
+  if (imuBusStarted && imuOk) {                        // IMU to power-down (CTRL1_XL, CTRL2_G = 0)
     imuWrite(0x10, 0x00);
     imuWrite(0x11, 0x00);
   }
   BoardControl::setImuMicEnabled(false);
 
-  digitalWrite(LED_BUILTIN, HIGH);                     // LED je active-low: HIGH = zhasnuto
+  digitalWrite(LED_BUILTIN, HIGH);                     // the LED is active-low: HIGH = off
   ledLast = HIGH;
-  delay(40);                                           // nechat dojet text na UART (bez Serial.flush, ktery by mohl viset)
+  delay(40);                                           // let the text drain on the UART (without Serial.flush, which could hang)
 
-  // kdyz je tlacitko drzeno, probuzeni by prislo hned: pockat na pusteni (nejvyse 2 s)
+  // if the button is held, wake-up would fire at once: wait for release (2 s at most)
   const uint32_t t1 = millis();
   while (buttonHeld() && (uint32_t)(millis() - t1) < 2000) delay(10);
   delay(20);
 
   armButtonWake();
-  g_powerManager.systemOffNoRetention();               // nevraci se
+  g_powerManager.systemOffNoRetention();               // does not return
 }
 
 static void servicePowerOff(uint32_t now) {
   if (!powerOffReq) return;
-  if (capturing) return;                               // zachyt vystrelu se nejdriv dokonci
+  if (capturing) return;                               // finish capturing the shot first
   const TxChan& c = (powerOffSrc == 0) ? chBle : chUsb;
   const bool txBusy = c.busy || c.pendN > 0 || c.ready || c.lineLen > 0;
-  if (txBusy && (uint32_t)(now - powerOffReqAt) < POWEROFF_TX_WAIT_MS) return;   // dosilat posledni vystrel
+  if (txBusy && (uint32_t)(now - powerOffReqAt) < POWEROFF_TX_WAIT_MS) return;   // finish sending the last shot
   powerOffNow();
 }
 
@@ -1283,7 +1283,7 @@ void setup() {
   Serial.begin(115200);
   delay(300);
   pinMode(LED_BUILTIN, OUTPUT);
-  digitalWrite(LED_BUILTIN, LOW);                      // LED je active-low: LOW = svieti
+  digitalWrite(LED_BUILTIN, LOW);                      // the LED is active-low: LOW = lit
 
   memset(&chBle, 0, sizeof(chBle));
   memset(&chUsb, 0, sizeof(chUsb));
@@ -1292,7 +1292,7 @@ void setup() {
 
   loadSettings();
 
-  imuOk = imuInit();                                   // neblokuje: pri chybe se zkousi znovu v loop()
+  imuOk = imuInit();                                   // does not block: on failure it is retried in loop()
   imuRetryAt = millis() + 1000;
   if (!imuOk) wantErrorAll(NDH_ERR_IMU);
 
@@ -1304,11 +1304,11 @@ void setup() {
 
   bleOk = bleSetup();
 
-  logfmt("NDH_Zenit %s (proto %d). Napis ? pro napovedu.", FW_STRING, NDH_PROTO_VERSION);
-  logfmt("BLE: %s", bleOk ? "reklama zapnuta (NDH-Zenit)" : "SELHALO, pracuje jen USB");
-  if (!imuOk) logLine("CHYBA: IMU nenalezeno (mas verzi Sense?)");
-  if (!barrelOk) logLine("Osa hlavne neni zkalibrovana: hlaven k zemi a posli k");
-  logLine("Nech desku 2 s v klidu...");
+  logfmt("NDH_Zenit %s (proto %d). Type ? for help.", FW_STRING, NDH_PROTO_VERSION);
+  logfmt("BLE: %s", bleOk ? "advertising (NDH-Zenit)" : "FAILED, USB only");
+  if (!imuOk) logLine("ERROR: IMU not found (do you have the Sense version?)");
+  if (!barrelOk) logLine("Barrel axis not calibrated: muzzle to the ground and send k");
+  logLine("Keep the board still for 2 s...");
   chUsb.wantStatus = true;
   chUsb.lastProgressMs = millis();
 }

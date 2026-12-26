@@ -3,7 +3,7 @@
 #include <map>
 #include <vector>
 #include <string>
-// ulozeni drzi "pres restart" (globalni mapa)
+// storage survives a "restart" (global map)
 inline std::map<std::string, std::vector<uint8_t>> g_prefs;
 class Preferences {
  public:

@@ -1,11 +1,11 @@
 /*
-  protocol.h - binarni protokol NDH Zenit v1 (docs/PROTOCOL.md), bez zavislosti na Arduinu.
+  protocol.h - NDH Zenit binary protocol v1 (docs/PROTOCOL.md), no Arduino dependency.
 
-  Tato hlavicka se prekladaji dvakrat: v Arduino skeci (NDH_Zenit.ino) a na pocitaci
-  (firmware/tests/crc_check.cpp, g++), takze neobsahuje nic z Arduino jadra.
-  Vsechna cisla na drate jsou little-endian, psana po bajtech (nezavisle na stroji).
+  This header is compiled twice: in the Arduino sketch (NDH_Zenit.ino) and on a computer
+  (firmware/tests/crc_check.cpp, g++), so it contains nothing from the Arduino core.
+  All numbers on the wire are little-endian, written byte by byte (machine independent).
 
-  Nic tu nehodnoti pohyb. Jen kodovani a dekodovani ramcu, CRC a base64.
+  Nothing here judges motion. Only frame encoding and decoding, CRC and base64.
 */
 #ifndef NDH_PROTOCOL_H
 #define NDH_PROTOCOL_H
@@ -14,14 +14,14 @@
 #include <stddef.h>
 #include <string.h>
 
-// ---------- konstanty protokolu ----------
+// ---------- protocol constants ----------
 #define NDH_PROTO_VERSION    1
-#define NDH_SHOT_SAMPLES     520     // 416 pred t=0 (vcetne vzorku t=0 na indexu 415) + 104 po
+#define NDH_SHOT_SAMPLES     520     // 416 before t=0 (including the t=0 sample at index 415) + 104 after
 #define NDH_SHOT_T0_INDEX    415
-#define NDH_SAMPLE_BYTES     12      // gx,gy,gz,ax,ay,az jako int16 LE
+#define NDH_SAMPLE_BYTES     12      // gx,gy,gz,ax,ay,az as int16 LE
 #define NDH_LIVE_SAMPLES     4
 
-// typy ramcu (Data)
+// frame types (Data)
 #define NDH_T_SHOT_HEADER    0x01
 #define NDH_T_SHOT_CHUNK     0x02
 #define NDH_T_SHOT_END       0x03
@@ -29,7 +29,7 @@
 #define NDH_T_LIVE           0x20
 #define NDH_T_ERROR          0x30
 
-// prikazy (Control)
+// commands (Control)
 #define NDH_CMD_ZERO         0x01
 #define NDH_CMD_BARREL       0x02
 #define NDH_CMD_JERK         0x03
@@ -38,20 +38,20 @@
 #define NDH_CMD_LIVE         0x06
 #define NDH_CMD_STATUS       0x07
 #define NDH_CMD_RESEND       0x08
-#define NDH_CMD_STILL        0x09    // pridano oproti specifikaci, viz PROTOCOL.md
-#define NDH_CMD_POWEROFF     0x0A    // vypnuti (System OFF); parametr u8 musi byt NDH_POWEROFF_MAGIC
-#define NDH_POWEROFF_MAGIC   0xA5    // jakakoli jina hodnota (nebo chybejici parametr) = prikaz se ignoruje
+#define NDH_CMD_STILL        0x09    // added beyond the specification, see PROTOCOL.md
+#define NDH_CMD_POWEROFF     0x0A    // power off (System OFF); the u8 parameter must be NDH_POWEROFF_MAGIC
+#define NDH_POWEROFF_MAGIC   0xA5    // any other value (or a missing parameter) = the command is ignored
 
-// kody chyb (ERROR)
+// error codes (ERROR)
 #define NDH_ERR_IMU          1
 #define NDH_ERR_ZERO         2
 #define NDH_ERR_BARREL       3
 #define NDH_ERR_UNKNOWN_SHOT 4
 #define NDH_ERR_FULL         5
 
-// delky payloadu a celych ramcu (ramec = typ + poradi + payload)
+// payload and whole-frame lengths (frame = type + sequence + payload)
 #define NDH_HEADER_PAYLOAD   56
-#define NDH_STATUS_PAYLOAD   33      // 29 B starsi firmware (0.1.x) + u32 uptime_ms na konci
+#define NDH_STATUS_PAYLOAD   33      // 29 B older firmware (0.1.x) + u32 uptime_ms at the end
 #define NDH_LIVE_PAYLOAD     48
 #define NDH_END_PAYLOAD      4
 #define NDH_ERROR_PAYLOAD    1
@@ -60,36 +60,36 @@
 #define NDH_LIVE_FRAME       (2 + NDH_LIVE_PAYLOAD)     // 50
 #define NDH_END_FRAME        (2 + NDH_END_PAYLOAD)      // 6
 #define NDH_ERROR_FRAME      (2 + NDH_ERROR_PAYLOAD)    // 3
-#define NDH_MAX_FRAME        244     // nejvetsi ramec, ktery firmware kdy posle (MTU 247 - 3)
+#define NDH_MAX_FRAME        244     // largest frame the firmware ever sends (MTU 247 - 3)
 
-// UUID (128 bit) v poradi bajtu "little-endian", jak je chce Bluefruit52Lib (BLEUuid z pole).
-// Kanonicky zapis: d5b0000X-dce6-481c-8339-f16796477682, X = 1 sluzba, 2 Control, 3 Data, 4 Info.
-// Test na pocitaci (crc_check.cpp) kontroluje, ze obracene pole dava presne kanonicky retezec.
+// UUIDs (128-bit) in "little-endian" byte order, as Bluefruit52Lib wants them (BLEUuid from an array).
+// Canonical form: d5b0000X-dce6-481c-8339-f16796477682, X = 1 service, 2 Control, 3 Data, 4 Info.
+// The host test (crc_check.cpp) checks that the reversed array gives exactly the canonical string.
 #define NDH_UUID_TAIL \
   0x82, 0x76, 0x47, 0x96, 0x67, 0xF1, 0x39, 0x83, 0x1C, 0x48, 0xE6, 0xDC
 #define NDH_UUID_LE(n) { NDH_UUID_TAIL, (n), 0x00, 0xB0, 0xD5 }
 
-// ---------- struktury ----------
-// metadata vystrelu (to, co jde do SHOT_HEADER)
+// ---------- structures ----------
+// shot metadata (what goes into SHOT_HEADER)
 struct NdhShotMeta {
   uint16_t id;
-  uint16_t n;            // pocet vzorku
-  uint16_t t0;           // index vzorku t = 0
-  uint16_t rate10;       // vzorkovani x 10 (4160 = 416,0 Hz)
+  uint16_t n;            // number of samples
+  uint16_t t0;           // index of the t = 0 sample
+  uint16_t rate10;       // sample rate x 10 (4160 = 416.0 Hz)
   float    gyroDpsPerLsb;
   float    accGPerLsb;
-  float    bias[3];      // nula gyra v LSB
+  float    bias[3];      // gyro zero in LSB
   float    peakJerkG;
   uint16_t peakMic;
-  uint32_t tMs;          // cas od zapnuti v okamziku t = 0
+  uint32_t tMs;          // time since power-on at t = 0
   uint8_t  fw[3];
-  float    axis[3];      // osa hlavne v souradnicich desky
+  float    axis[3];      // barrel axis in board coordinates
 };
 
-// obsah STATUS
+// STATUS contents
 struct NdhStatus {
-  uint8_t  battery;      // %, 255 = neznamo
-  uint8_t  cal;          // bit0 nula gyra, bit1 osa hlavne, bit2 cant
+  uint8_t  battery;      // %, 255 = unknown
+  uint8_t  cal;          // bit0 gyro zero, bit1 barrel axis, bit2 cant
   float    jerkG;
   uint16_t mic;
   uint16_t gapMs;
@@ -98,10 +98,10 @@ struct NdhStatus {
   uint8_t  shotsInRam;
   uint16_t lastId;
   float    axis[3];
-  uint32_t uptimeMs;     // millis() v okamziku stavby ramce (stejny cas jako NdhShotMeta::tMs)
+  uint32_t uptimeMs;     // millis() when the frame was built (same clock as NdhShotMeta::tMs)
 };
 
-// rozparsovany prikaz z Control / z radku C:
+// parsed command from Control / from a C: line
 struct NdhCommand {
   uint8_t  code;
   float    f;            // 0x03
@@ -109,7 +109,7 @@ struct NdhCommand {
   uint8_t  u8;           // 0x06, 0x09, 0x0A
 };
 
-// ---------- little-endian pomocniky ----------
+// ---------- little-endian helpers ----------
 static inline void ndh_put_u16(uint8_t* p, uint16_t v) {
   p[0] = (uint8_t)(v & 0xFF);
   p[1] = (uint8_t)(v >> 8);
@@ -122,7 +122,7 @@ static inline void ndh_put_u32(uint8_t* p, uint32_t v) {
 }
 static inline void ndh_put_f32(uint8_t* p, float v) {
   uint32_t u;
-  memcpy(&u, &v, 4);               // float je IEEE 754 na ARM i na pocitaci
+  memcpy(&u, &v, 4);               // float is IEEE 754 on both ARM and the computer
   ndh_put_u32(p, u);
 }
 static inline uint16_t ndh_get_u16(const uint8_t* p) {
@@ -138,8 +138,8 @@ static inline float ndh_get_f32(const uint8_t* p) {
   return v;
 }
 
-// ---------- CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, bez reflexe, bez xorout) ----------
-// po pulbajtech (16 hodnot): male na flash a pro 6240 B zanedbatelne rychle.
+// ---------- CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, no xorout) ----------
+// nibble-wise (16 entries): small in flash and negligibly fast for 6240 B.
 #define NDH_CRC_INIT 0xFFFF
 static inline uint16_t ndh_crc16(uint16_t crc, const uint8_t* d, size_t n) {
   static const uint16_t tbl[16] = {
@@ -153,8 +153,8 @@ static inline uint16_t ndh_crc16(uint16_t crc, const uint8_t* d, size_t n) {
   return crc;
 }
 
-// ---------- base64 (RFC 4648, s '=' na konci, bez zalamovani radku) ----------
-// vystup ma delku 4 * ceil(n / 3); pro n bajtu musi byt out velke aspon 4 * ((n + 2) / 3) + 1 (NUL).
+// ---------- base64 (RFC 4648, '=' at the end, no line wrapping) ----------
+// output length is 4 * ceil(n / 3); for n bytes out must be at least 4 * ((n + 2) / 3) + 1 (NUL).
 static inline size_t ndh_b64_encode(const uint8_t* in, size_t n, char* out) {
   static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   size_t o = 0, i = 0;
@@ -192,8 +192,8 @@ static inline int ndh_b64_val(char c) {
   return -1;
 }
 
-// vraci pocet bajtu, nebo -1 pri chybe (nepovoleny znak, spatna delka, malo mista).
-// Ignoruje mezery a konce radku na konci; '=' na konci je volitelne.
+// returns the number of bytes, or -1 on error (illegal character, bad length, not enough room).
+// Ignores trailing spaces and line ends; the trailing '=' is optional.
 static inline int ndh_b64_decode(const char* in, size_t n, uint8_t* out, size_t cap) {
   while (n > 0 && (in[n - 1] == '\n' || in[n - 1] == '\r' || in[n - 1] == ' ')) n--;
   while (n > 0 && in[n - 1] == '=') n--;
@@ -215,7 +215,7 @@ static inline int ndh_b64_decode(const char* in, size_t n, uint8_t* out, size_t 
   return (int)o;
 }
 
-// ---------- vzorek na drate ----------
+// ---------- a sample on the wire ----------
 // g[3], a[3] (int16) -> 12 B little-endian
 static inline void ndh_pack_sample(uint8_t* out, const int16_t g[3], const int16_t a[3]) {
   for (int i = 0; i < 3; i++) {
@@ -224,14 +224,14 @@ static inline void ndh_pack_sample(uint8_t* out, const int16_t g[3], const int16
   }
 }
 
-// kolik vzorku se vejde do jednoho SHOT_CHUNK, kdyz ramec smi mit nejvyse maxFrame bajtu.
-// ramec = typ + poradi + offset(u16) + vzorky; zaokrouhleno dolu na cele vzorky.
+// how many samples fit into one SHOT_CHUNK when a frame may be at most maxFrame bytes.
+// frame = type + sequence + offset(u16) + samples; rounded down to whole samples.
 static inline uint16_t ndh_chunk_samples(uint16_t maxFrame) {
   if (maxFrame < 4 + NDH_SAMPLE_BYTES) return 0;
   return (uint16_t)((maxFrame - 4) / NDH_SAMPLE_BYTES);
 }
 
-// ---------- stavba ramcu (vraci celkovou delku ramce vcetne typu a poradi) ----------
+// ---------- frame building (returns the total frame length including type and sequence) ----------
 static inline size_t ndh_build_header(uint8_t* o, uint8_t seq, const NdhShotMeta& m) {
   o[0] = NDH_T_SHOT_HEADER;
   o[1] = seq;
@@ -256,7 +256,7 @@ static inline size_t ndh_build_header(uint8_t* o, uint8_t seq, const NdhShotMeta
   return NDH_HEADER_FRAME;
 }
 
-// samples = count * 12 B uz ve formatu na drate; offset = index prvniho vzorku v kusu
+// samples = count * 12 B already in wire format; offset = index of the first sample in the chunk
 static inline size_t ndh_build_chunk(uint8_t* o, uint8_t seq, uint16_t offset,
                                      const uint8_t* samples, uint16_t count) {
   o[0] = NDH_T_SHOT_CHUNK;
@@ -309,8 +309,8 @@ static inline size_t ndh_build_error(uint8_t* o, uint8_t seq, uint8_t code) {
   return NDH_ERROR_FRAME;
 }
 
-// ---------- prikazy ----------
-// vraci true, kdyz je prikaz znamy a ma dost bajtu; delsi data se ignoruji
+// ---------- commands ----------
+// returns true if the command is known and has enough bytes; extra data is ignored
 static inline bool ndh_parse_command(const uint8_t* d, size_t n, NdhCommand* c) {
   if (n < 1) return false;
   memset(c, 0, sizeof(*c));

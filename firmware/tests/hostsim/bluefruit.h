@@ -1,5 +1,5 @@
 #pragma once
-// Maketa Bluefruit52Lib: zachycuje notifikace a simuluje frontu jadra (8 mist, odber po "spojovacich udalostech").
+// Mock Bluefruit52Lib: captures notifications and simulates the core queue (8 slots, drained per "connection event").
 #include "Arduino.h"
 #include <vector>
 
@@ -14,18 +14,18 @@ struct BLEUuid { const uint8_t* u; BLEUuid(const uint8_t* p = nullptr) : u(p) {}
 
 inline bool g_bleConnected = false;
 inline bool g_bleNotifyEnabled = false;
-inline int g_bleMaxValue = 244;          // co vraci maxNotificationValueLength()
+inline int g_bleMaxValue = 244;          // what maxNotificationValueLength() returns
 inline int g_bleMtu = 247;
 inline int g_bleQueueDepth = 8;
-inline int g_bleDrainPerEvent = 4;       // ramcu na spojovaci udalost
+inline int g_bleDrainPerEvent = 4;       // frames per connection event
 inline uint64_t g_bleEventPeriodUs = 30000;
 inline uint64_t g_bleNextEventUs = 0;
-inline std::vector<std::vector<uint8_t>> g_bleQueue;      // ceka na odeslani
-inline std::vector<std::vector<uint8_t>> g_bleSent;       // doruceno aplikaci
+inline std::vector<std::vector<uint8_t>> g_bleQueue;      // waiting to be sent
+inline std::vector<std::vector<uint8_t>> g_bleSent;       // delivered to the app
 inline int g_mtuRequests = 0;
-inline int g_bleDisconnectCalls = 0;     // kolikrat skec odpojil klienta
-inline int g_bleAdvStops = 0;            // kolikrat skec zastavil reklamu
-inline bool g_bleRestartOnDisc = true;   // posledni hodnota restartOnDisconnect()
+inline int g_bleDisconnectCalls = 0;     // how many times the sketch disconnected the client
+inline int g_bleAdvStops = 0;            // how many times the sketch stopped advertising
+inline bool g_bleRestartOnDisc = true;   // last value of restartOnDisconnect()
 
 inline void bleAdvance() {
   while (g_now_us >= g_bleNextEventUs) {
@@ -56,7 +56,7 @@ class BLECharacteristic {
   bool notify(const void* d, uint16_t n) {
     bleAdvance();
     if (!notifyEnabled()) return false;
-    if (n > g_bleMaxValue) return false;                    // jadro odmitne prilis dlouhou notifikaci
+    if (n > g_bleMaxValue) return false;                    // the core rejects a notification that is too long
     if ((int)g_bleQueue.size() >= g_bleQueueDepth) return false;
     g_bleQueue.push_back(std::vector<uint8_t>((const uint8_t*)d, (const uint8_t*)d + n));
     return true;

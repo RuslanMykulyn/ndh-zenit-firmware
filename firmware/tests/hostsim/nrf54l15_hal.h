@@ -1,35 +1,35 @@
 #pragma once
-// Maketa nrf54l15_hal.h: simulovany IMU LSM6DS3 (Twim), mikrofon (Pdm) a baterie (BoardControl).
+// Mock nrf54l15_hal.h: simulated LSM6DS3 IMU (Twim), microphone (Pdm) and battery (BoardControl).
 #include "Arduino.h"
 #include <functional>
 
 struct SimImu {
-  double rateHz = 416.0;          // skutecna frekvence "cipu"
+  double rateHz = 416.0;          // actual "chip" rate
   uint64_t startUs = 0;
   int64_t lastReadK = -1;
   int64_t latchedK = -1;
-  // generator: index vzorku -> g[3], a[3] (LSB)
+  // generator: sample index -> g[3], a[3] (LSB)
   std::function<void(int64_t, int16_t*, int16_t*)> gen;
-  int i2cFailRemaining = 0;       // pro zkousku chyby IMU
+  int i2cFailRemaining = 0;       // for testing an IMU failure
   bool whoamiOk = true;
 };
 inline SimImu g_imu;
 
 struct SimMic {
-  std::function<int(uint64_t)> amp;   // cas (us) -> amplituda bloku (hodnota po deleni 100)
+  std::function<int(uint64_t)> amp;   // time (us) -> block amplitude (value after dividing by 100)
 };
 inline SimMic g_mic;
 inline int g_batteryMv = 3900;
 
-// ---- vypnuti (System OFF): maketa zaznamenava, co skec udelal, a misto skutecneho vypnuti vyhodi vyjimku ----
-// (skutecne PowerManager::systemOffNoRetention() je [[noreturn]]; vyjimka to v testu modeluje: dal se nic neprovede)
+// ---- power off (System OFF): the mock records what the sketch did and throws instead of powering off ----
+// (the real PowerManager::systemOffNoRetention() is [[noreturn]]; the exception models that: nothing runs after it)
 struct SimPowerOff {};
-inline int g_systemOffCount = 0;           // kolikrat se vstoupilo do System OFF
-inline int g_micStops = 0;                 // kolikrat se zastavil mikrofon
-inline int g_imuMicEnableCalls = 0;        // pocet volani BoardControl::setImuMicEnabled
-inline bool g_imuMicEnabled = true;        // posledni zadana hodnota
-inline uint64_t g_buttonLowUntilUs = 0;    // tlacitko USER je "stisknute" (LOW) do tohoto casu
-// registry GPIO P0: skec nastavuje SENSE v PIN_CNF tlacitka
+inline int g_systemOffCount = 0;           // how many times System OFF was entered
+inline int g_micStops = 0;                 // how many times the microphone was stopped
+inline int g_imuMicEnableCalls = 0;        // number of BoardControl::setImuMicEnabled calls
+inline bool g_imuMicEnabled = true;        // last requested value
+inline uint64_t g_buttonLowUntilUs = 0;    // the USER button is "pressed" (LOW) until this time
+// GPIO P0 registers: the sketch sets SENSE in the button PIN_CNF
 struct NRF_GPIO_Type { uint32_t PIN_CNF[32]; };
 inline NRF_GPIO_Type g_nrf_p0;
 #define NRF_P0 (&g_nrf_p0)
@@ -42,7 +42,7 @@ namespace xiao_nrf54l15 {
 constexpr int kPinImuScl = 1, kPinImuSda = 2, kPinMicClk = 3, kPinMicData = 4;
 struct Pin { uint8_t port; uint8_t pin; };
 constexpr Pin kPinUserLed{2, 0};
-constexpr Pin kPinUserButton{0, 0};        // jako v jadre pro XIAO nRF54L15
+constexpr Pin kPinUserButton{0, 0};        // as in the core for XIAO nRF54L15
 enum class GpioDirection : uint8_t { kInput = 0, kOutput = 1 };
 enum class GpioPull : uint8_t { kDisabled = 0, kPullDown = 1, kPullUp = 3 };
 class Gpio {
@@ -71,7 +71,7 @@ class Twim {
   bool begin(int, int, TwimFrequency) { return true; }
   bool write(uint8_t, const uint8_t*, size_t, uint32_t) { g_now_us += 80; return true; }
   bool writeRead(uint8_t, const uint8_t* wr, size_t, uint8_t* rd, size_t n, uint32_t) {
-    g_now_us += (n <= 1) ? 110 : 300;                         // doba sbernice
+    g_now_us += (n <= 1) ? 110 : 300;                         // bus time
     if (g_imu.i2cFailRemaining > 0) { g_imu.i2cFailRemaining--; return false; }
     const uint8_t reg = wr[0];
     if (reg == 0x0F) { rd[0] = g_imu.whoamiOk ? 0x6A : 0x00; return true; }

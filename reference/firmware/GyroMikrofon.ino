@@ -1,13 +1,13 @@
 /*
   GyroMikrofon - XIAO nRF54L15 Sense
-  Mikrofon + gyro + akcelerometr zaroven, pro Arduino Serial Plotter (115200).
+  Microphone + gyro + accelerometer together, for the Arduino Serial Plotter (115200).
 
-  Kazdych 50 ms vypise MAXIMUM za tu dobu, takze kratke cvaknuti neztratis.
-    mikrofon = hlasitost (spicka-spicka / 100), cca 0..655
-    gyro     = rychlost otaceni ve stupnich za sekundu
-    raz      = skokova zmena zrychleni v mg / 10
+  Every 50 ms it prints the MAXIMUM over that time, so you do not miss a short click.
+    mikrofon = loudness (peak-to-peak / 100), about 0..655
+    gyro     = rotation rate in degrees per second
+    raz      = sudden change of acceleration in mg / 10
 
-  Po zapnuti nech desku 2 s v klidu (nuluje se gyro).
+  After power-on leave the board still for 2 s (the gyro is being zeroed).
 */
 
 #include <Arduino.h>
@@ -27,13 +27,13 @@ static bool imuRead(uint8_t reg, uint8_t* dst, size_t n) {
   return imuBus.writeRead(IMU_ADDR, &reg, 1, dst, n, 400000UL);
 }
 
-// ---------- mikrofon ----------
-static const size_t MIC_N = 160;               // 10 ms pri 16 kHz
+// ---------- microphone ----------
+static const size_t MIC_N = 160;               // 10 ms at 16 kHz
 static Pdm mic;
 alignas(4) static int16_t micBuf[3][MIC_N];
 static uint8_t nextBuf = 1;
 
-// ---------- vysledky za jedno okno ----------
+// ---------- results for one window ----------
 static int32_t micMax = 0;
 static float gyroMax = 0, shockMax = 0;
 static float gyroZero[3] = {0, 0, 0};
@@ -65,7 +65,7 @@ static void startMic() {
 static void serviceMic() {
   Pdm::StreamEvent ev;
   if (!mic.pollStream(&ev)) return;
-  if (ev.overflow || ev.busError) {            // nestihli jsme, zacit znovu
+  if (ev.overflow || ev.busError) {            // we did not keep up, start again
     startMic();
     return;
   }
@@ -88,18 +88,18 @@ void setup() {
   Serial.begin(115200);
   delay(250);
 
-  BoardControl::setImuMicEnabled(true);        // spolecne napajeni IMU i mikrofonu
+  BoardControl::setImuMicEnabled(true);        // shared power for IMU and microphone
   delay(30);
 
   imuBus.begin(kPinImuScl, kPinImuSda, TwimFrequency::k400k);
   uint8_t who = 0;
   if (!imuRead(0x0F, &who, 1) || who != 0x6A) fail("CHYBA: IMU nenalezeno");
   imuWrite(0x12, 0x44);                        // BDU + auto-increment
-  imuWrite(0x10, 0x6C);                        // akcelerometr 416 Hz, +-8 g
+  imuWrite(0x10, 0x6C);                        // accelerometer 416 Hz, +-8 g
   imuWrite(0x11, 0x64);                        // gyro 416 Hz, +-500 dps
   delay(200);
 
-  // nula gyra = prumer z 400 vzorku v klidu
+  // gyro zero = average of 400 samples at rest
   int16_t g[3], a[3];
   int32_t sum[3] = {0, 0, 0};
   for (int n = 0; n < 400;) {
@@ -138,7 +138,7 @@ void loop() {
 
   if (millis() - lastPrint >= 50) {
     lastPrint = millis();
-    if (millis() - startMs > 500) {            // mikrofon se po startu ustaluje
+    if (millis() - startMs > 500) {            // the microphone settles after start
       Serial.print("mikrofon:");
       Serial.print(micMax / 100);
       Serial.print(",gyro:");

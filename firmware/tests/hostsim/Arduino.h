@@ -1,5 +1,5 @@
-// Maketa Arduino jadra pro host simulaci (firmware/tests/hostsim). Neni to skutecne jadro:
-// jen tolik, kolik NDH_Zenit.ino pouziva. Cas ridi simulace (g_now_us).
+// Mock Arduino core for the host simulation (firmware/tests/hostsim). Not the real core:
+// only as much as NDH_Zenit.ino uses. The simulation drives time (g_now_us).
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -25,7 +25,7 @@ inline void delayMicroseconds(uint32_t us) { g_now_us += us; }
 inline void pinMode(int, int) {}
 inline void digitalWrite(int pin, int v) { if (pin == LED_BUILTIN) g_led = v; }
 
-// seriova linka: vystup se sbira do retezce, UART "odebira" 11520 B/s pri kruhove fronte 512 B
+// serial line: output is collected into a string, the UART "drains" 11520 B/s with a 512 B ring queue
 struct MockSerial {
   std::string out;
   std::deque<char> in;

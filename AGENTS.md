@@ -70,7 +70,7 @@ If it fails with `SWD No ACK`, ask the user to move the cable to a different USB
 arduino-cli monitor -p PORT --config baudrate=115200
 ```
 
-This command does not exit by itself. Run it with a time limit or in the background, send `s` followed by a newline, and read for a few seconds. Success: a line containing `stav: fw=0.3.0`. Lines starting with `F:` are binary protocol frames; ignore them.
+This command does not exit by itself. Run it with a time limit or in the background, send `s` followed by a newline, and read for a few seconds. Success: a line containing `status: fw=0.3.0`. Lines starting with `F:` are binary protocol frames; ignore them.
 
 If you cannot read the port, say so and ask the user to check in the Arduino IDE Serial Monitor. Do not report success without having seen the version.
 
